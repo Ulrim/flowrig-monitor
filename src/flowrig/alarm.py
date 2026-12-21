@@ -1,0 +1,208 @@
+"""경보 판정 (요청서 12절).
+
+주기마다 조건을 평가해 발생·해제를 alarms 표에 기록한다.
+해제는 조건이 CLEAR_AFTER_S 이상 계속 정상일 때 한다.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from flowrig.collector import Sample
+from flowrig.config import CHANNEL_KEYS, TEMPERATURE_KEYS, Config
+from flowrig.convert import ChannelState
+from flowrig.storage import Storage, now_iso
+
+log = logging.getLogger(__name__)
+
+CLEAR_AFTER_S = 5.0
+FLOW_LOW_HOLD_S = 10.0
+
+
+@dataclass(frozen=True)
+class Condition:
+    code: str
+    active: bool
+    message: str
+    value: float | None = None
+    threshold: float | None = None
+    hold_s: float = 0.0  # 이 시간 동안 계속되어야 경보로 본다
+
+
+@dataclass
+class ActiveAlarm:
+    id: int | None  # alarms 표의 id. 기록에 실패했으면 None
+    code: str
+    message: str
+    value: float | None
+    threshold: float | None
+    raised_at: str
+
+    def as_dict(self) -> dict:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "value": self.value,
+            "threshold": self.threshold,
+            "raised_at": self.raised_at,
+        }
+
+
+@dataclass
+class _State:
+    pending_since: float | None = None
+    normal_since: float | None = None
+    alarm: ActiveAlarm | None = None
+
+
+def build_conditions(
+    config: Config,
+    sample: Sample,
+    test_running: bool,
+    comm_failing_s: dict[str, float | None],
+    temp_silent_s: dict[str, float],
+) -> list[Condition]:
+    """이번 주기의 모든 경보 조건."""
+    a = config.alarms
+    name = {k: config.channels[k].name for k in CHANNEL_KEYS}
+    tname = {k: config.temperature[k].name for k in TEMPERATURE_KEYS}
+    out: list[Condition] = []
+
+    temps = [t for t in (sample.temp_in_c, sample.temp_tank_c) if t is not None]
+    hottest = max(temps) if temps else None
+    out.append(
+        Condition(
+            "TEMP_HIGH",
+            hottest is not None and hottest >= a.temp_high_c,
+            "수온이 높습니다",
+            hottest,
+            a.temp_high_c,
+        )
+    )
+    flow = sample.flow_lpm
+    out.append(
+        Condition(
+            "FLOW_LOW",
+            test_running and flow is not None and flow < a.flow_low_lpm,
+            "시험 중 유량이 낮습니다",
+            flow,
+            a.flow_low_lpm,
+            hold_s=FLOW_LOW_HOLD_S,
+        )
+    )
+    dp = sample.dp_bar
+    out.append(
+        Condition(
+            "DP_HIGH", dp is not None and dp > a.dp_high_bar, "차압이 높습니다", dp, a.dp_high_bar
+        )
+    )
+    p_in = sample.p_in_bar
+    out.append(
+        Condition(
+            "PIN_HIGH",
+            p_in is not None and p_in > a.p_in_high_bar,
+            "전단 압력이 높습니다",
+            p_in,
+            a.p_in_high_bar,
+        )
+    )
+    for key in CHANNEL_KEYS:
+        r = sample.channels[key]
+        out.append(
+            Condition(
+                f"WIRE_BREAK_{key}",
+                r.state is ChannelState.WIRE_BREAK,
+                f"{name[key]} 센서 단선",
+                r.ma,
+                a.wire_break_mA,
+            )
+        )
+        out.append(
+            Condition(
+                f"OVER_RANGE_{key}",
+                r.state is ChannelState.OVER_RANGE,
+                f"{name[key]} 센서 범위 초과",
+                r.ma,
+                a.over_range_mA,
+            )
+        )
+        failing = comm_failing_s.get(key)
+        out.append(
+            Condition(
+                f"COMM_{key}",
+                failing is not None and failing >= a.module_timeout_s,
+                f"{name[key]} 모듈 무응답",
+                failing,
+                a.module_timeout_s,
+            )
+        )
+    for key in TEMPERATURE_KEYS:
+        silent = temp_silent_s[key]
+        out.append(
+            Condition(
+                f"TEMP_COMM_{key}",
+                silent >= a.temp_timeout_s,
+                f"{tname[key]} 센서 무응답",
+                silent,
+                a.temp_timeout_s,
+            )
+        )
+    return out
+
+
+class AlarmEngine:
+    def __init__(self, storage: Storage, clock: Callable[[], float] = time.monotonic) -> None:
+        self._storage = storage
+        self._clock = clock
+        self._states: dict[str, _State] = {}
+        closed = storage.close_open_alarms()
+        if closed:
+            log.info("지난 실행에서 남은 경보 %d건을 닫았습니다", closed)
+
+    def active(self) -> list[ActiveAlarm]:
+        return [s.alarm for s in self._states.values() if s.alarm is not None]
+
+    def update(self, conditions: list[Condition], test_id: int | None) -> list[ActiveAlarm]:
+        """조건을 반영하고 현재 활성 경보 목록을 돌려준다."""
+        now = self._clock()
+        for c in conditions:
+            st = self._states.setdefault(c.code, _State())
+            if c.active:
+                st.normal_since = None
+                if st.alarm is not None:
+                    st.alarm.value = c.value  # 화면에는 최신 값을 보여 준다
+                    continue
+                if st.pending_since is None:
+                    st.pending_since = now
+                if now - st.pending_since >= c.hold_s:
+                    st.alarm = self._raise(c, test_id)
+            else:
+                st.pending_since = None
+                if st.alarm is None:
+                    continue
+                if st.normal_since is None:
+                    st.normal_since = now
+                if now - st.normal_since >= CLEAR_AFTER_S:
+                    self._clear(st.alarm)
+                    st.alarm, st.normal_since = None, None
+        return self.active()
+
+    def _raise(self, c: Condition, test_id: int | None) -> ActiveAlarm:
+        alarm_id = None
+        try:
+            alarm_id = self._storage.raise_alarm(c.code, c.message, c.value, c.threshold, test_id)
+        except Exception:
+            log.exception("경보 기록 실패: %s", c.code)
+        log.warning("경보 발생 %s: %s (값 %s, 기준 %s)", c.code, c.message, c.value, c.threshold)
+        return ActiveAlarm(alarm_id, c.code, c.message, c.value, c.threshold, now_iso())
+
+    def _clear(self, alarm: ActiveAlarm) -> None:
+        if alarm.id is not None:
+            try:
+                self._storage.clear_alarm(alarm.id)
+            except Exception:
+                log.exception("경보 해제 기록 실패: %s", alarm.code)
+        log.info("경보 해제 %s", alarm.code)

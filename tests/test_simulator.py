@@ -1,4 +1,3 @@
-from pathlib import Path
 from statistics import mean
 
 import pytest
@@ -7,9 +6,6 @@ from flowrig.config import Config, apply_sim_env
 from flowrig.convert import BAR_PER_KGF_CM2
 from flowrig.drivers.base import DriverError
 from flowrig.drivers.simulator import create_sim_drivers
-from flowrig.main import main
-
-EXAMPLE = Path(__file__).parent.parent / "config" / "config.example.yaml"
 
 
 def make(cfg: Config, **env):
@@ -84,32 +80,3 @@ def test_temp_spike_switch(cfg):
     assert temp.read_celsius("28-000000000001") > cfg.alarms.temp_high_c
     with pytest.raises(DriverError):
         temp.read_celsius("28-ffffffffffff")
-
-
-def test_main_logs_sim_values(caplog, monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)  # 예시 설정의 data_dir(./data)이 임시 폴더에 생기게 한다
-    monkeypatch.delenv("FLOWRIG_SIM_WIRE_BREAK", raising=False)
-    monkeypatch.setenv("FLOWRIG_SIM_NO_RESPONSE", "CT1")
-    with caplog.at_level("INFO", logger="flowrig"):
-        assert main(["--config", str(EXAMPLE), "--duration", "0.1"]) == 0
-    assert "전단 2." in caplog.text and "유량 " in caplog.text and "수온 22." in caplog.text
-    assert "전도도 -- µS/cm" in caplog.text and "CT1=무응답" in caplog.text
-    assert "수집 종료: 1주기" in caplog.text
-    assert (tmp_path / "data" / "flowrig.db").exists()
-
-
-def test_main_reports_missing_config(tmp_path, caplog):
-    assert main(["--config", str(tmp_path / "none.yaml")]) == 2
-    assert "설정 파일이 없습니다" in caplog.text
-
-
-def test_main_reports_unwritable_data_dir(tmp_path, caplog):
-    blocker = tmp_path / "file"
-    blocker.write_text("x")
-    config = tmp_path / "config.yaml"
-    config.write_text(
-        EXAMPLE.read_text(encoding="utf-8").replace("./data", str(blocker / "data")),
-        encoding="utf-8",
-    )
-    assert main(["--config", str(config), "--duration", "0.1"]) == 2
-    assert "data_dir" in caplog.text

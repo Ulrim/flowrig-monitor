@@ -121,12 +121,20 @@ def test_sim_env_overrides():
         cfg,
         {
             "FLOWRIG_SIM_WIRE_BREAK": "PT1, CT1",
+            "FLOWRIG_SIM_OVER_RANGE": "PT2",
             "FLOWRIG_SIM_NO_RESPONSE": "FT1",
+            "FLOWRIG_SIM_TEMP_NO_RESPONSE": "TT2",
             "FLOWRIG_SIM_TEMP_SPIKE": "1",
+            "FLOWRIG_SIM_FLOW_LOW": "true",
+            "FLOWRIG_SIM_DP_HIGH": "0",
         },
     )
     assert out.sim.wire_break == ["PT1", "CT1"]
+    assert out.sim.over_range == ["PT2"]
     assert out.sim.no_response == ["FT1"]
-    assert out.sim.temp_spike is True
+    assert out.sim.temp_no_response == ["TT2"]
+    assert (out.sim.temp_spike, out.sim.flow_low, out.sim.dp_high) == (True, True, False)
     with pytest.raises(ConfigError, match="XX1"):
         apply_sim_env(cfg, {"FLOWRIG_SIM_WIRE_BREAK": "XX1"})
+    with pytest.raises(ConfigError, match="TT9"):
+        apply_sim_env(cfg, {"FLOWRIG_SIM_TEMP_NO_RESPONSE": "TT9"})

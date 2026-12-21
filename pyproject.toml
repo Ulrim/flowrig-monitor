@@ -12,12 +12,16 @@ dependencies = [
   "pydantic>=2.5",
   "PyYAML>=6.0",
   "pymodbus[serial]>=3.6",
+  "fastapi>=0.110",
+  "uvicorn>=0.27",
+  "websockets>=12",
 ]
 
 [project.optional-dependencies]
 dev = [
   "pytest>=8.0",
   "ruff>=0.5",
+  "httpx2",
 ]
 
 [project.scripts]
@@ -25,6 +29,9 @@ flowrig = "flowrig.main:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/flowrig"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/flowrig/api.py" = ["B008"]  # FastAPI의 Query()/Body() 기본값
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -35,6 +42,7 @@ addopts = "-m 'not slow'"
 line-length = 100
 target-version = "py311"
 src = ["src", "tests"]
+extend-exclude = ["src/flowrig/static/vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

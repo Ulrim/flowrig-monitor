@@ -1,52 +1,39 @@
 """진입점: python -m flowrig
 
-드라이버를 만들고 수집을 돌리며 값을 로그로 보여 준다.
-값은 SQLite에 저장한다. 화면은 다음 단계에서 붙는다.
+수집·저장·경보를 돌리고 화면(웹 서버)을 연다.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-import signal
 import sqlite3
 import threading
 
+import uvicorn
+
 from flowrig import __version__
-from flowrig.collector import Collector, Sample, TemperaturePoller
+from flowrig.api import create_app
+from flowrig.collector import Sample
 from flowrig.config import (
     CHANNEL_KEYS,
-    Config,
     ConfigError,
     apply_sim_env,
     find_config_path,
     load_config,
 )
 from flowrig.convert import ChannelState
-from flowrig.drivers.base import AnalogInputDriver, TemperatureDriver
-from flowrig.recorder import Recorder
+from flowrig.runtime import Runtime
 from flowrig.storage import Storage
 
 log = logging.getLogger("flowrig")
 
-SUMMARY_EVERY_S = 10.0
+SUMMARY_EVERY_S = 60.0
 _STATE_TEXT = {
     ChannelState.WIRE_BREAK: "단선",
     ChannelState.OVER_RANGE: "범위초과",
     ChannelState.NO_RESPONSE: "무응답",
 }
-
-
-def create_drivers(config: Config) -> tuple[AnalogInputDriver, TemperatureDriver]:
-    if config.mode == "sim":
-        from flowrig.drivers.simulator import create_sim_drivers
-
-        return create_sim_drivers(config)
-    # 라즈베리파이 전용 코드는 실제 모드에서만 불러온다
-    from flowrig.drivers.modbus_ai import ModbusAnalogInput
-    from flowrig.drivers.w1_temp import W1Temperature
-
-    return ModbusAnalogInput(config.serial, config.modbus_ai), W1Temperature()
 
 
 def _num(value: float | None, digits: int) -> str:
@@ -74,50 +61,6 @@ def format_sample(sample: Sample, with_current: bool = False) -> str:
     return line
 
 
-def run(config: Config, storage: Storage, duration_s: float | None, verbose: bool) -> None:
-    ai, temp = create_drivers(config)
-    poller = TemperaturePoller(config, temp)
-    collector = Collector(config, ai, poller)
-    Recorder(config, storage, collector)
-    log.info("저장 위치: %s", config.db_path)
-    every = 1 if verbose else max(1, round(SUMMARY_EVERY_S / config.sample_interval_s))
-    count = 0
-
-    def log_sample(sample: Sample) -> None:
-        nonlocal count
-        if count % every == 0:
-            log.info("%s", format_sample(sample, with_current=verbose))
-        count += 1
-
-    collector.subscribe(log_sample)
-
-    def request_stop(signum, frame) -> None:
-        collector.request_stop()
-
-    if threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGTERM, request_stop)
-
-    poller.poll_once()  # 첫 주기부터 수온이 보이도록 한 번 읽고 시작한다
-    poller.start()
-    try:
-        collector.run(duration_s)
-    except KeyboardInterrupt:
-        log.info("사용자 요청으로 종료합니다")
-    finally:
-        poller.stop()
-        ai.close()
-        temp.close()
-        storage.close()
-    t = collector.timing
-    log.info(
-        "수집 종료: %d주기, 주기 시작 오차 최대 %.1f ms, 한 주기 최대 %.0f ms, 주기 초과 %d회",
-        t.cycles,
-        t.max_start_error_s * 1000,
-        t.max_cycle_s * 1000,
-        t.overruns,
-    )
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="flowrig", description="수류 시험장치 모니터링")
     parser.add_argument("--config", help="설정 파일 경로")
@@ -130,7 +73,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         path = find_config_path(args.config)
-        config = apply_sim_env(load_config(path))
+        file_config = load_config(path)
+        config = apply_sim_env(file_config)
     except ConfigError as exc:
         log.error("%s", exc)
         return 2
@@ -153,5 +97,45 @@ def main(argv: list[str] | None = None) -> int:
             exc,
         )
         return 2
-    run(config, storage, args.duration, args.verbose)
+    log.info("저장 위치: %s", config.db_path)
+
+    rt = Runtime(file_config, path, storage)
+    every = 1 if args.verbose else max(1, round(SUMMARY_EVERY_S / config.sample_interval_s))
+    count = 0
+
+    def log_sample(sample: Sample) -> None:
+        nonlocal count
+        if count % every == 0:
+            log.info("%s", format_sample(sample, with_current=args.verbose))
+        count += 1
+
+    rt.collector.subscribe(log_sample)
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(rt),
+            host=config.server.host,
+            port=config.server.port,
+            log_level="warning",
+            access_log=False,
+        )
+    )
+    if args.duration is not None:
+        timer = threading.Timer(args.duration, lambda: setattr(server, "should_exit", True))
+        timer.daemon = True
+        timer.start()
+    log.info("화면 주소: http://%s:%d/", "127.0.0.1", config.server.port)
+    try:
+        server.run()  # Ctrl+C·SIGTERM이면 수집을 멈추고 끝낸다
+    finally:
+        storage.add_event("stop", "프로그램 종료")
+        storage.close()
+    t = rt.collector.timing
+    log.info(
+        "수집 종료: %d주기, 주기 시작 오차 최대 %.1f ms, 한 주기 최대 %.0f ms, 주기 초과 %d회",
+        t.cycles,
+        t.max_start_error_s * 1000,
+        t.max_cycle_s * 1000,
+        t.overruns,
+    )
     return 0

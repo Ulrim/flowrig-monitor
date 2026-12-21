@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
@@ -100,7 +101,11 @@ _BAD_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\s]+')
 
 
 class StorageError(Exception):
-    """잘못된 요청(없는 시험, 이미 진행 중인 시험 등)."""
+    """잘못된 요청(이미 진행 중인 시험 등)."""
+
+
+class NotFoundError(StorageError):
+    """없는 시험."""
 
 
 @dataclass(frozen=True)
@@ -232,7 +237,7 @@ class Storage:
         with self._lock:
             row = self._db.execute("SELECT * FROM tests WHERE id = ?", (test_id,)).fetchone()
         if row is None:
-            raise StorageError(f"시험 {test_id}번이 없습니다")
+            raise NotFoundError(f"시험 {test_id}번이 없습니다")
         return _to_test(row)
 
     def list_tests(self, search: str | None = None, limit: int = 50, offset: int = 0) -> list[Test]:
@@ -420,5 +425,60 @@ class Storage:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / csv_filename(self.get_test(test_id))
-        path.write_bytes(self.csv_bytes(test_id))
+        with open(path, "wb") as f:
+            f.write(self.csv_bytes(test_id))
+            f.flush()
+            os.fsync(f.fileno())  # 저장 직후 USB를 뽑아도 내용이 남게 한다
         return path
+
+    # --- 경보 -----------------------------------------------------------------
+
+    def raise_alarm(
+        self,
+        code: str,
+        message: str,
+        value: float | None,
+        threshold: float | None,
+        test_id: int | None,
+    ) -> int:
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT INTO alarms (test_id, code, message, value, threshold, raised_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (test_id, code, message, value, threshold, now_iso()),
+            )
+        return cur.lastrowid
+
+    def clear_alarm(self, alarm_id: int) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE alarms SET cleared_at = ? WHERE id = ? AND cleared_at IS NULL",
+                (now_iso(), alarm_id),
+            )
+
+    def close_open_alarms(self) -> int:
+        """프로그램 시작 시 부른다. 지난 실행에서 해제 기록 없이 남은 경보를 닫는다."""
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "UPDATE alarms SET cleared_at = ? WHERE cleared_at IS NULL", (now_iso(),)
+            )
+        return cur.rowcount
+
+    def list_alarms(
+        self, active: bool | None = None, test_id: int | None = None, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """경보 목록(최신순). active=True이면 해제되지 않은 것만."""
+        where, args = [], []
+        if active is True:
+            where.append("cleared_at IS NULL")
+        elif active is False:
+            where.append("cleared_at IS NOT NULL")
+        if test_id is not None:
+            where.append("test_id = ?")
+            args.append(test_id)
+        sql = "SELECT * FROM alarms"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
+        return [dict(r) for r in rows]

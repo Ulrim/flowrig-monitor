@@ -27,6 +27,12 @@ TEMP_SPIKE_C_PER_S = 0.5
 TEMP_SPIKE_MAX_C = 30.0
 COND_US = 250.0
 WIRE_BREAK_MA = 0.0
+OVER_RANGE_MA = 22.0
+FLOW_LOW_LPM = 0.3
+DP_HIGH_BAR = 1.3
+P_IN_HIGH_BAR = 5.5
+# 모의 장치에 달려 있는 수온 센서 (예시 설정의 고유번호와 같다)
+SIM_SENSORS = {"28-000000000001": "TT1", "28-000000000002": "TT2"}
 
 
 class Simulator:
@@ -42,8 +48,6 @@ class Simulator:
         self._clock = clock
         self._t0 = clock()
         self._rng = random.Random(seed)
-        self._key_by_unit = {ch.unit_id: key for key, ch in config.channels.items()}
-        self._key_by_w1 = {t.w1_id: key for key, t in config.temperature.items()}
 
     def elapsed(self) -> float:
         return self._clock() - self._t0
@@ -54,12 +58,18 @@ class Simulator:
     def physical(self, key: str) -> float:
         """채널의 물리량. 압력은 bar, 유량은 L/min, 전도도는 µS/cm."""
         t = self.elapsed()
+        sim = self._cfg.sim
+        p_in = P_IN_HIGH_BAR if sim.p_in_high else P_IN_BAR
         if key == "PT1":
-            return P_IN_BAR + self._noise(0.005)
+            return p_in + self._noise(0.005)
         if key == "PT2":
             dp = min(DP_START_BAR + DP_RISE_BAR_PER_S * t, DP_MAX_BAR)
-            return P_IN_BAR - dp + self._noise(0.005)
+            if sim.dp_high:
+                dp = DP_HIGH_BAR
+            return p_in - dp + self._noise(0.005)
         if key == "FT1":
+            if sim.flow_low:
+                return FLOW_LOW_LPM + self._noise(0.01)
             return FLOW_LPM + self._noise(0.05)
         return COND_US + self._noise(1.0)
 
@@ -67,6 +77,8 @@ class Simulator:
         """센서가 내보내는 전류(mA)."""
         if key in self._cfg.sim.wire_break:
             return WIRE_BREAK_MA
+        if key in self._cfg.sim.over_range:
+            return OVER_RANGE_MA
         ch = self._cfg.channels[key]
         value = self.physical(key)
         if key in PRESSURE_KEYS:
@@ -74,7 +86,7 @@ class Simulator:
         return 4.0 + (value - ch.min) / (ch.max - ch.min) * 16.0
 
     def read_raw(self, unit_id: int) -> int:
-        key = self._key_by_unit.get(unit_id)
+        key = next((k for k, ch in self._cfg.channels.items() if ch.unit_id == unit_id), None)
         if key is None or key in self._cfg.sim.no_response:
             raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다 (모의)")
         if self._cfg.sim.read_delay_ms:
@@ -84,9 +96,9 @@ class Simulator:
         return max(0, min(0xFFFF, raw))
 
     def read_celsius(self, w1_id: str) -> float:
-        key = self._key_by_w1.get(w1_id)
-        if key is None:
-            raise DriverError(f"수온 센서 {w1_id}가 없습니다 (모의)")
+        key = SIM_SENSORS.get(w1_id)
+        if key is None or key in self._cfg.sim.temp_no_response:
+            raise DriverError(f"수온 센서 {w1_id}가 응답하지 않습니다 (모의)")
         t = self.elapsed()
         temp = TEMP_START_C + min(TEMP_RISE_C_PER_S * t, TEMP_RISE_MAX_C)
         if self._cfg.sim.temp_spike:
@@ -96,7 +108,7 @@ class Simulator:
         return temp + self._noise(0.02)
 
     def list_sensors(self) -> list[str]:
-        return sorted(self._key_by_w1)
+        return sorted(SIM_SENSORS)
 
 
 class SimAnalogInput(AnalogInputDriver):

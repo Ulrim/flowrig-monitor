@@ -12,9 +12,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 ENV_CONFIG = "FLOWRIG_CONFIG"
-ENV_SIM_WIRE_BREAK = "FLOWRIG_SIM_WIRE_BREAK"
-ENV_SIM_NO_RESPONSE = "FLOWRIG_SIM_NO_RESPONSE"
-ENV_SIM_TEMP_SPIKE = "FLOWRIG_SIM_TEMP_SPIKE"
+# 오류 재현 스위치의 환경 변수: FLOWRIG_SIM_<항목 이름 대문자>
+ENV_SIM_PREFIX = "FLOWRIG_SIM_"
+SIM_LIST_SWITCHES = ("wire_break", "over_range", "no_response", "temp_no_response")
+SIM_FLAG_SWITCHES = ("temp_spike", "flow_low", "dp_high", "p_in_high")
 
 # 저장 형식(9절)이 이 태그들에 맞춰져 있으므로 채널 구성은 고정이다
 CHANNEL_KEYS = ("PT1", "PT2", "FT1", "CT1")
@@ -100,12 +101,26 @@ class RetentionConfig(_Model):
     idle_days: int = Field(30, ge=1)
 
 
+class ServerConfig(_Model):
+    port: int = Field(8080, ge=1, le=65535)
+    lan_access: bool = False  # true이면 내부망의 다른 기기에서도 화면을 볼 수 있다
+
+    @property
+    def host(self) -> str:
+        return "0.0.0.0" if self.lan_access else "127.0.0.1"
+
+
 class SimConfig(_Model):
     """모의 모드 오류 재현 스위치."""
 
-    wire_break: list[str] = Field(default_factory=list)
-    no_response: list[str] = Field(default_factory=list)
-    temp_spike: bool = False
+    wire_break: list[str] = Field(default_factory=list)  # 채널 전류 0 mA
+    over_range: list[str] = Field(default_factory=list)  # 채널 전류 22 mA
+    no_response: list[str] = Field(default_factory=list)  # 모듈 무응답
+    temp_no_response: list[str] = Field(default_factory=list)  # 수온 센서 무응답 (TT1, TT2)
+    temp_spike: bool = False  # 수온 급상승
+    flow_low: bool = False  # 유량 0.3 L/min
+    dp_high: bool = False  # 차압 1.3 bar
+    p_in_high: bool = False  # 전단 압력 5.5 bar
     read_delay_ms: float = Field(0.0, ge=0)  # 모듈 한 번 읽는 데 걸리는 시간 흉내
 
 
@@ -120,6 +135,7 @@ class Config(_Model):
     display: DisplayConfig = Field(default_factory=DisplayConfig)
     alarms: AlarmConfig = Field(default_factory=AlarmConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property
@@ -153,10 +169,13 @@ class Config(_Model):
         ids = [t.w1_id for t in self.temperature.values()]
         if len(ids) != len(set(ids)):
             raise ValueError("수온 센서 고유번호(w1_id)가 겹칩니다")
-        for field in ("wire_break", "no_response"):
+        for field in ("wire_break", "over_range", "no_response"):
             for key in getattr(self.sim, field):
                 if key not in self.channels:
                     raise ValueError(f"sim.{field}의 '{key}'는 channels에 없는 채널입니다")
+        for key in self.sim.temp_no_response:
+            if key not in self.temperature:
+                raise ValueError(f"sim.temp_no_response의 '{key}'는 temperature에 없는 센서입니다")
         return self
 
 
@@ -277,12 +296,12 @@ def apply_sim_env(config: Config, env: Mapping[str, str] | None = None) -> Confi
     """환경 변수로 준 오류 재현 스위치를 설정에 덮어쓴 새 Config를 돌려준다."""
     env = os.environ if env is None else env
     sim = config.sim.model_dump()
-    if ENV_SIM_WIRE_BREAK in env:
-        sim["wire_break"] = _split(env[ENV_SIM_WIRE_BREAK])
-    if ENV_SIM_NO_RESPONSE in env:
-        sim["no_response"] = _split(env[ENV_SIM_NO_RESPONSE])
-    if ENV_SIM_TEMP_SPIKE in env:
-        sim["temp_spike"] = env[ENV_SIM_TEMP_SPIKE].strip().lower() in ("1", "true", "yes", "on")
+    for name in SIM_LIST_SWITCHES:
+        if (var := ENV_SIM_PREFIX + name.upper()) in env:
+            sim[name] = _split(env[var])
+    for name in SIM_FLAG_SWITCHES:
+        if (var := ENV_SIM_PREFIX + name.upper()) in env:
+            sim[name] = env[var].strip().lower() in ("1", "true", "yes", "on")
     if sim == config.sim.model_dump():
         return config
     data = config.model_dump(by_alias=True)
