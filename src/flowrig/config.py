@@ -111,6 +111,7 @@ class SimConfig(_Model):
 
 class Config(_Model):
     mode: Literal["real", "sim"] = "real"
+    data_dir: Path = Path("/var/lib/flowrig")  # flowrig.db와 export/가 놓이는 곳
     sample_interval_s: float = Field(1.0, gt=0)
     serial: SerialConfig = Field(default_factory=SerialConfig)
     modbus_ai: ModbusAiConfig = Field(default_factory=ModbusAiConfig)
@@ -120,6 +121,14 @@ class Config(_Model):
     alarms: AlarmConfig = Field(default_factory=AlarmConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     sim: SimConfig = Field(default_factory=SimConfig)
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "flowrig.db"
+
+    @property
+    def export_dir(self) -> Path:
+        return self.data_dir / "export"
 
     @model_validator(mode="after")
     def _check_cross_references(self) -> Config:

@@ -1,7 +1,7 @@
 """진입점: python -m flowrig
 
 드라이버를 만들고 수집을 돌리며 값을 로그로 보여 준다.
-저장과 화면은 다음 단계에서 붙는다.
+값은 SQLite에 저장한다. 화면은 다음 단계에서 붙는다.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import logging
 import signal
+import sqlite3
 import threading
 
 from flowrig import __version__
@@ -23,6 +24,8 @@ from flowrig.config import (
 )
 from flowrig.convert import ChannelState
 from flowrig.drivers.base import AnalogInputDriver, TemperatureDriver
+from flowrig.recorder import Recorder
+from flowrig.storage import Storage
 
 log = logging.getLogger("flowrig")
 
@@ -71,10 +74,12 @@ def format_sample(sample: Sample, with_current: bool = False) -> str:
     return line
 
 
-def run(config: Config, duration_s: float | None, verbose: bool) -> None:
+def run(config: Config, storage: Storage, duration_s: float | None, verbose: bool) -> None:
     ai, temp = create_drivers(config)
     poller = TemperaturePoller(config, temp)
     collector = Collector(config, ai, poller)
+    Recorder(config, storage, collector)
+    log.info("저장 위치: %s", config.db_path)
     every = 1 if verbose else max(1, round(SUMMARY_EVERY_S / config.sample_interval_s))
     count = 0
 
@@ -102,6 +107,7 @@ def run(config: Config, duration_s: float | None, verbose: bool) -> None:
         poller.stop()
         ai.close()
         temp.close()
+        storage.close()
     t = collector.timing
     log.info(
         "수집 종료: %d주기, 주기 시작 오차 최대 %.1f ms, 한 주기 최대 %.0f ms, 주기 초과 %d회",
@@ -138,5 +144,14 @@ def main(argv: list[str] | None = None) -> int:
             sim.no_response,
             sim.temp_spike,
         )
-    run(config, args.duration, args.verbose)
+    try:
+        storage = Storage(config.db_path)
+    except (OSError, sqlite3.Error) as exc:
+        log.error(
+            "데이터 파일을 열지 못했습니다: %s (%s)\n설정의 data_dir를 쓸 수 있는 폴더로 바꾸세요.",
+            config.db_path,
+            exc,
+        )
+        return 2
+    run(config, storage, args.duration, args.verbose)
     return 0

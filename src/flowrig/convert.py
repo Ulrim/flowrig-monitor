@@ -104,6 +104,26 @@ _STATE_SHIFT = {
 _TEMP_SHIFT = 12
 
 
+_STATE_TEXT = {
+    ChannelState.WIRE_BREAK: "단선",
+    ChannelState.OVER_RANGE: "범위 초과",
+    ChannelState.NO_RESPONSE: "무응답",
+}
+
+
+def describe_status(bits: int) -> str:
+    """상태 비트를 사람이 읽는 글로 바꾼다. 이상이 없으면 '정상'."""
+    parts = []
+    for i, key in enumerate(CHANNEL_KEYS):
+        for state, shift in _STATE_SHIFT.items():
+            if bits & (1 << (shift + i)):
+                parts.append(f"{key} {_STATE_TEXT[state]}")
+    for j, key in enumerate(TEMPERATURE_KEYS):
+        if bits & (1 << (_TEMP_SHIFT + j)):
+            parts.append(f"{key} 무응답")
+    return "; ".join(parts) if parts else "정상"
+
+
 def status_bits(channels: dict[str, ChannelReading], temps: dict[str, float | None]) -> int:
     bits = 0
     for i, key in enumerate(CHANNEL_KEYS):

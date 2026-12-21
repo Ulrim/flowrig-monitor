@@ -4,6 +4,7 @@
 
 mode: sim             # real | sim
 sample_interval_s: 1.0
+data_dir: ./data      # 데이터 위치. 실제 장치에서는 /var/lib/flowrig
 
 serial:
   port: /dev/serial/by-id/usb-XXXX

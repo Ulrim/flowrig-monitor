@@ -153,8 +153,15 @@ def test_total_flow_integrates_and_resets(rig):
     assert s.total_l == pytest.approx(flow)  # 1분 → 유량(L/min)과 같은 양
     ai.values[3] = DriverError("무응답")  # 빈 값은 더하지 않는다
     assert collector.run_cycle().total_l == pytest.approx(flow)
-    collector.reset_total()
-    assert collector.run_cycle().total_l == 0.0
+    assert collector.run_cycle().total_epoch == 0
+    assert collector.set_total() == 1
+    s = collector.run_cycle()
+    assert (s.total_l, s.total_epoch) == (0.0, 1)
+    assert collector.set_total(12.5) == 2
+    s = collector.run_cycle()
+    assert (s.total_l, s.total_epoch) == (12.5, 2)
+    ai.values[3] = 32992
+    assert collector.run_cycle().total_l == pytest.approx(12.5 + flow / 60)
 
 
 def test_temperature_offset_stale_and_failure(cfg, clock):

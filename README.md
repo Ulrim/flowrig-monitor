@@ -11,7 +11,7 @@
 |---|---|---|
 | 0 | 프로젝트 골격, 설정 읽기·검증, 모의 드라이버, README | 완료 |
 | 1 | 드라이버(modbus_ai·w1_temp), 환산·보정, 수집 루프 | 완료 |
-| 2 | 저장부, 시험 관리, CSV | 예정 |
+| 2 | 저장부, 시험 관리, CSV, 보관 정리 | 완료 |
 | 3 | API·WebSocket | 예정 |
 | 4 | 화면 4종 | 예정 |
 | 5 | 경보, 오류 처리, 중단된 시험 복구 | 예정 |
@@ -94,6 +94,22 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 `mode: real`이면 `serial.port`의 RS485 모듈과 `/sys/bus/w1/devices`의 DS18B20을 읽는다.
 장치가 없으면 멈추지 않고 모든 값이 `--`(무응답)으로 나온다.
 
+## 저장
+
+- 데이터는 `data_dir`의 `flowrig.db`(SQLite, WAL 모드)에 쌓인다. 주기마다 커밋하므로 전원이 끊겨도
+  직전 주기까지 남는다
+- 시험 중이 아닐 때의 값(대기 데이터)도 저장하며, `retention.idle_days`가 지나면 하루 한 번 지운다.
+  시험 데이터는 지우지 않는다
+- 시험은 한 번에 하나만 진행한다. 시작하면 적산 유량이 0부터 쌓이고, 종료하면
+  평균·최대·최소·적산 요약을 계산해 저장한다
+- 시험 중에 프로그램이 꺼지면 다음 시작 때 그 시험을 '중단됨'(`interrupted`)으로 표시한다.
+  이어서 기록하거나(적산 유량은 마지막 값에서 계속) 종료해야 새 시험을 시작할 수 있다.
+  중단된 시험을 종료하면 마지막 측정 시각이 종료 시각이 된다
+- CSV는 UTF-8 BOM, 쉼표 구분, 한글 머리글이며 파일명은 `시험번호_시편명_YYYYMMDD_HHMM.csv`이다.
+  빈 값은 빈 칸, 상태 열은 `정상` 또는 `PT1 단선; TT2 무응답`처럼 적는다
+
+시험 시작·종료와 CSV 내보내기를 화면에서 다루는 것은 3~4단계에서 붙는다.
+
 ## 설치 방법
 
 라즈베리파이 설치 스크립트(`deploy/install.sh`)는 6단계에서 추가한다.
@@ -109,6 +125,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 |---|---|---|
 | `mode` | `real` | `real`은 실제 장치, `sim`은 모의 모드 |
 | `channels`, `temperature` | | 태그는 `PT1`·`PT2`·`FT1`·`CT1`, `TT1`·`TT2`로 고정(더하거나 뺄 수 없음) |
+| `data_dir` | `/var/lib/flowrig` | 데이터 위치(`flowrig.db`, `export/`). 예시 설정은 `./data` |
 | `sample_interval_s` | 1.0 | 수집 주기(초) |
 | `serial.port` | | USB-RS485 컨버터 경로. `/dev/serial/by-id/...` 고정 경로를 쓴다 |
 | `serial.baudrate` / `parity` / `stopbits` | 9600 / N / 1 | 통신 조건 |
@@ -142,6 +159,8 @@ src/flowrig/
   config.py                  설정 읽기·검증·저장
   convert.py                 환산·보정, 단선 판정, 상태 비트
   collector.py               주기 수집, 수온 읽기 스레드
+  storage.py                 SQLite 저장, 시험 기록, CSV, 보관 정리
+  recorder.py                수집 결과 저장, 시험 시작·종료·이어서 기록
   drivers/base.py            드라이버 공통 형식
   drivers/modbus_ai.py       JK-420MA-C01-CH1 (RS485 Modbus RTU)
   drivers/w1_temp.py         DS18B20 (1-Wire)

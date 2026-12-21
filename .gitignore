@@ -8,6 +8,7 @@ dist/
 build/
 # 실제 설정과 데이터는 저장소에 넣지 않는다
 config/config.yaml
+data/
 *.db
 *.db-wal
 *.db-shm

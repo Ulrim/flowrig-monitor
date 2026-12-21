@@ -8,8 +8,10 @@ EXAMPLE = Path(__file__).parent.parent / "config" / "config.example.yaml"
 
 
 @pytest.fixture
-def cfg() -> Config:
-    return load_config(EXAMPLE)
+def cfg(tmp_path) -> Config:
+    config = load_config(EXAMPLE)
+    config.data_dir = tmp_path / "data"
+    return config
 
 
 class FakeClock:

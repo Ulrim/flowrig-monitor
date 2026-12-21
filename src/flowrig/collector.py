@@ -45,6 +45,7 @@ class Sample:
     temp_in_c: float | None
     temp_tank_c: float | None
     total_l: float  # 적산 유량. reset_total() 이후 누적
+    total_epoch: int  # 적산 유량을 다시 맞출 때마다 1씩 늘어난다
     status: int  # convert.status_bits 참조
 
 
@@ -153,7 +154,9 @@ class Collector:
         self.stats = {key: ModuleStats() for key in CHANNEL_KEYS}
         self._subscribers: list[Callable[[Sample], None]] = []
         self._total_l = 0.0
-        self._reset_total = threading.Event()
+        self._total_lock = threading.Lock()
+        self._total_epoch = 0
+        self._pending_total: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -163,9 +166,15 @@ class Collector:
         """주기마다 Sample을 받을 함수를 등록한다. 수집 스레드에서 불린다."""
         self._subscribers.append(callback)
 
-    def reset_total(self) -> None:
-        """적산 유량을 0으로 되돌린다(시험 시작 시). 다음 주기부터 적용."""
-        self._reset_total.set()
+    def set_total(self, value: float = 0.0) -> int:
+        """적산 유량을 value로 맞춘다(시험 시작 시 0, 이어서 기록할 때는 마지막 값).
+
+        다음 주기부터 적용된다. 돌려주는 번호 이상의 total_epoch를 가진 Sample부터
+        새 적산값이다. 그보다 작은 번호의 Sample은 맞추기 전에 읽은 것이다.
+        """
+        with self._total_lock:
+            self._pending_total = value
+            return self._total_epoch + 1
 
     # --- 한 주기 -------------------------------------------------------------
 
@@ -219,11 +228,13 @@ class Collector:
 
         temps = {key: self.temps.latest(key) for key in TEMPERATURE_KEYS}
         flow = readings["FT1"].value
-        if self._reset_total.is_set():
-            self._reset_total.clear()
-            self._total_l = 0.0
-        elif flow is not None:
-            self._total_l += flow / 60.0 * cfg.sample_interval_s
+        with self._total_lock:
+            if self._pending_total is not None:
+                self._total_l, self._pending_total = self._pending_total, None
+                self._total_epoch += 1
+            elif flow is not None:
+                self._total_l += flow / 60.0 * cfg.sample_interval_s
+            total_l, total_epoch = self._total_l, self._total_epoch
         p_in, p_out = pressure("PT1"), pressure("PT2")
         return Sample(
             ts=datetime.now().astimezone(),
@@ -235,7 +246,8 @@ class Collector:
             cond_us=readings["CT1"].value,
             temp_in_c=temps["TT1"],
             temp_tank_c=temps["TT2"],
-            total_l=self._total_l,
+            total_l=total_l,
+            total_epoch=total_epoch,
             status=status_bits(readings, temps),
         )
 
