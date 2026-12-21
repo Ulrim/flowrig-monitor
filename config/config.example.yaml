@@ -57,8 +57,8 @@ server:
 
 cloud:                  # 외부 저장소(Supabase)로 올리기. 화면의 설정 > 외부 저장에서 켜고 끈다
   enabled: false
-  url: ""               # https://xxxx.supabase.co
-  key: ""               # 공개용 키(publishable key)
+  url: "https://ddnrfitylzysqlyvrorw.supabase.co"
+  key: "sb_publishable_Ga3lIIQ4yOUo_2LE-Vo_wQ_KBgfBV0Y"   # 공개용 키(공개되어도 되는 값)
   device_name: 수류 시험장치
   push_interval_s: 5    # 올리는 간격(초)
   viewer_url: ""        # 외부에서 보는 웹 화면 주소(안내용)
