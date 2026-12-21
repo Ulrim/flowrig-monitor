@@ -306,6 +306,8 @@ def test_docs_list_every_path(app):
         "/api/calibration/zero": {"post"},
         "/api/calibration/current": {"post"},
         "/api/diagnostics": {"get"},
+        "/api/system/network": {"get"},
+        "/api/system/restart": {"post"},
     }
     for path, methods in expected.items():
         assert methods <= set(paths[path]), path
@@ -314,3 +316,26 @@ def test_docs_list_every_path(app):
 def test_static_index_is_served(app):
     r = app.get("/")
     assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+
+
+def test_network_reports_saved_and_active_state(app):
+    net = app.get("/api/system/network").json()
+    assert net["lan_access"] is False and net["active"] is False
+    assert all(a.startswith("http://") and a.endswith(":8080/") for a in net["addresses"])
+    config = app.get("/api/config").json()
+    config["server"]["lan_access"] = True
+    assert app.put("/api/config", json=config).json()["restart_required"] is True
+    net = app.get("/api/system/network").json()
+    assert net["lan_access"] is True and net["active"] is False  # 다시 시작해야 적용
+
+
+def test_restart_is_refused_during_test_and_calls_hook(app):
+    assert app.post("/api/system/restart").status_code == 501  # 다시 시작 수단이 없을 때
+    calls = []
+    app.app.state.request_restart = lambda: calls.append(1)
+    test_id = app.post("/api/tests", json={"name": "필터A"}).json()["id"]
+    assert app.post("/api/system/restart").status_code == 409
+    assert calls == []
+    app.post(f"/api/tests/{test_id}/stop")
+    assert app.post("/api/system/restart").json() == {"restarting": True}
+    assert calls == [1]

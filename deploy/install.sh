@@ -53,6 +53,7 @@ mkdir -p "$ETC" "$DATA/export"
 if [ ! -f "$ETC/config.yaml" ]; then
     sed -e 's|^mode: sim .*|mode: real            # real \| sim|' \
         -e "s|^data_dir: .*|data_dir: $DATA|" \
+        -e 's|lan_access: false|lan_access: true |' \
         "$APP/config/config.example.yaml" > "$ETC/config.yaml"
     echo "   새 설정 파일을 만들었습니다: $ETC/config.yaml"
     # RS485 컨버터가 하나만 꽂혀 있으면 포트를 자동으로 적는다
@@ -99,4 +100,6 @@ if curl -fs -o /dev/null http://127.0.0.1:8080/api/status; then
 else
     echo "설치는 끝났지만 프로그램이 아직 응답하지 않습니다:  journalctl -u flowrig -n 50"
 fi
+echo "다른 PC·휴대폰 브라우저에서 볼 주소 (같은 망):"
+for ip in $(hostname -I); do echo "   http://$ip:8080/"; done
 echo "재부팅하면 화면이 자동으로 뜹니다:  sudo reboot"

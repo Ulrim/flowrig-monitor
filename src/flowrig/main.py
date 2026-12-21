@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sqlite3
+import sys
 import threading
 
 import uvicorn
 
 from flowrig import __version__
-from flowrig.api import create_app
+from flowrig.api import create_app, lan_addresses
 from flowrig.collector import Sample
 from flowrig.config import (
     CHANNEL_KEYS,
@@ -111,9 +113,17 @@ def main(argv: list[str] | None = None) -> int:
 
     rt.collector.subscribe(log_sample)
 
+    app = create_app(rt)
+    restart_requested = threading.Event()
+
+    def request_restart() -> None:
+        restart_requested.set()
+        server.should_exit = True
+
+    app.state.request_restart = request_restart
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(rt),
+            app,
             host=config.server.host,
             port=config.server.port,
             log_level="warning",
@@ -125,6 +135,9 @@ def main(argv: list[str] | None = None) -> int:
         timer.daemon = True
         timer.start()
     log.info("화면 주소: http://%s:%d/", "127.0.0.1", config.server.port)
+    if config.server.lan_access:
+        for ip in lan_addresses():
+            log.info("다른 기기에서 접속: http://%s:%d/", ip, config.server.port)
     try:
         server.run()  # Ctrl+C·SIGTERM이면 수집을 멈추고 끝낸다
     finally:
@@ -138,4 +151,8 @@ def main(argv: list[str] | None = None) -> int:
         t.max_cycle_s * 1000,
         t.overruns,
     )
+    if restart_requested.is_set():
+        # 화면에서 '지금 다시 시작'을 눌렀다. 같은 인자로 새로 실행한다
+        log.info("프로그램을 다시 시작합니다")
+        os.execv(sys.executable, [sys.executable, "-m", "flowrig", *sys.argv[1:]])
     return 0

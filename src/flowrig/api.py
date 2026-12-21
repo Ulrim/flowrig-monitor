@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import socket
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -336,10 +337,52 @@ def create_app(rt: Runtime, manage_runtime: bool = True) -> FastAPI:
     def diagnostics() -> dict[str, Any]:
         return rt.diagnostics()
 
+    # --- 다른 기기 접속 ----------------------------------------------------------
+
+    @app.get("/api/system/network", summary="다른 기기 접속 상태와 접속 주소", tags=["설정"])
+    def system_network() -> dict[str, Any]:
+        port = rt.config.server.port
+        return {
+            "lan_access": rt.file_config.server.lan_access,  # 저장된 설정
+            "active": rt.config.server.lan_access,  # 지금 실행 중인 상태
+            "port": port,
+            "addresses": [f"http://{ip}:{port}/" for ip in lan_addresses()],
+        }
+
+    @app.post("/api/system/restart", summary="프로그램 다시 시작 (시험 중에는 거부)", tags=["설정"])
+    def system_restart() -> dict[str, Any]:
+        if rt.recorder.current_test_id is not None:
+            raise HTTPException(
+                409, "시험 중에는 다시 시작할 수 없습니다. 시험을 종료한 뒤 하세요."
+            )
+        restart = getattr(app.state, "request_restart", None)
+        if restart is None:
+            raise HTTPException(501, "이 실행 방식에서는 다시 시작할 수 없습니다.")
+        restart()
+        return {"restarting": True}
+
     # 화면 파일. API 경로 뒤에 둬야 /api/..., /docs가 먼저 잡힌다
     if STATIC_DIR.is_dir():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app
+
+
+def lan_addresses() -> list[str]:
+    """이 기기가 망에서 쓰는 IPv4 주소. 망에 연결되어 있지 않으면 빈 목록."""
+    found: list[str] = []
+    # 실제로 보내지는 것은 없다. 바깥으로 나갈 때 쓰는 주소만 알아낸다
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("10.254.254.254", 9))
+            found.append(sock.getsockname()[0])
+        except OSError:
+            pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.append(info[4][0])
+    except OSError:
+        pass
+    return [ip for ip in dict.fromkeys(found) if not ip.startswith("127.")]
 
 
 def _check_channel(channel: str) -> None:

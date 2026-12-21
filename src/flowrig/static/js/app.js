@@ -564,7 +564,7 @@
   }
 
   // ---------- 설정 ----------
-  const PANES = [["channels", "채널·단위"], ["alarms", "경보 기준"], ["current", "전류 보정"], ["zero", "영점 맞춤"], ["comm", "통신 점검"], ["temp", "수온 센서"]];
+  const PANES = [["channels", "채널·단위"], ["alarms", "경보 기준"], ["current", "전류 보정"], ["zero", "영점 맞춤"], ["comm", "통신 점검"], ["temp", "수온 센서"], ["net", "다른 기기 접속"]];
   let paneTimer = null;
   const CH_KEYS = ["PT1", "PT2", "FT1", "CT1"];
   const UNIT_TEXT = { "kgf/cm2": "kgf/cm²", "uS/cm": "µS/cm" };
@@ -608,7 +608,7 @@
       try { await loadConfig(); } catch (e) { pane.append(h("div", { class: "muted" }, "설정을 불러오지 못했습니다")); return; }
     }
     if (state.page !== "settings") return;
-    ({ channels: paneChannels, alarms: paneAlarms, current: paneCurrent, zero: paneZero, comm: paneComm, temp: paneTemp })[st.pane](pane);
+    ({ channels: paneChannels, alarms: paneAlarms, current: paneCurrent, zero: paneZero, comm: paneComm, temp: paneTemp, net: paneNet })[st.pane](pane);
   }
 
   const reloadButton = () => h("button", { class: "btn", onclick: async () => { state.settings.draft = null; await buildSettings(); toast("저장된 설정으로 되돌렸습니다"); } }, "되돌리기");
@@ -774,6 +774,46 @@
     paneTimer = setInterval(tick, 1000);
   }
 
+  async function paneNet(pane) {
+    let net;
+    try { net = await api.get("/api/system/network"); } catch (e) { pane.append(h("div", { class: "muted" }, "접속 정보를 불러오지 못했습니다")); return; }
+    if (state.page !== "settings" || state.settings.pane !== "net") return;
+    const pending = net.lan_access !== net.active;
+    const setLan = async (on) => {
+      const ok = await Keyboard.confirmDialog({
+        message: on ? "다른 기기의 접속을 허용할까요?" : "다른 기기의 접속을 막을까요?",
+        sub: on ? "같은 망의 PC·휴대폰 브라우저에서 이 화면을 보고 조작할 수 있게 됩니다.\n로그인이 없으므로 믿을 수 있는 사내망에서만 켜세요." : "이 본체의 화면에서만 볼 수 있게 됩니다.",
+        ok: on ? "허용" : "막기",
+      });
+      if (!ok) return;
+      try {
+        const cfg = await api.get("/api/config");
+        cfg.server.lan_access = on;
+        await api.put("/api/config", cfg);
+        state.settings.draft = null;
+        buildSettings();
+      } catch (e) { fail(e); }
+    };
+    const restart = async () => {
+      const ok = await Keyboard.confirmDialog({ message: "프로그램을 다시 시작할까요?", sub: "몇 초 동안 값이 기록되지 않습니다. 화면은 저절로 다시 연결됩니다.", ok: "다시 시작" });
+      if (!ok) return;
+      try { await api.post("/api/system/restart"); toast("다시 시작하는 중입니다"); setTimeout(() => { if (state.page === "settings") { state.settings.draft = null; buildSettings(); } }, 8000); } catch (e) { fail(e); }
+    };
+    pane.append(
+      h("div", { class: "title" }, "다른 기기 접속"),
+      h("div", { class: "note" }, "같은 망에 있는 PC나 휴대폰의 웹브라우저에서 이 화면을 그대로 볼 수 있습니다. 외부망(인터넷)에서는 접속할 수 없습니다."),
+      h("div", { class: "setrow" }, h("span", {}, "다른 기기의 접속"),
+        h("div", { class: "seg" }, h("button", { class: net.lan_access ? "" : "on", onclick: () => net.lan_access && setLan(false) }, "막음"), h("button", { class: net.lan_access ? "on" : "", onclick: () => net.lan_access || setLan(true) }, "허용"))),
+      h("div", { class: "setrow" }, h("span", {}, "지금 상태"), h("span", { class: "badge " + (net.active ? "ok" : "") }, net.active ? "접속 허용 중" : "이 본체에서만 열림")));
+    if (net.active || net.lan_access) {
+      pane.append(h("div", { class: "label" }, pending ? "다시 시작한 뒤 브라우저 주소창에 넣을 주소" : "브라우저 주소창에 넣을 주소"),
+        ...(net.addresses.length ? net.addresses.map((a) => h("div", { class: "netaddr num" }, a)) : [h("div", { class: "muted" }, "망에 연결되어 있지 않습니다. 랜선이나 와이파이를 확인하세요.")]));
+    }
+    pane.append(h("div", { class: "foot" },
+      h("div", { class: "note" }, pending ? "바꾼 내용은 프로그램을 다시 시작해야 적용됩니다. 시험 중에는 다시 시작할 수 없습니다." : ""),
+      pending ? h("button", { class: "btn primary", onclick: restart }, "지금 다시 시작") : h("span")));
+  }
+
   function paneTemp(pane) {
     const st = state.settings;
     const cfgTemp = st.draft.temperature;
@@ -885,7 +925,13 @@
   // ---------- 시작 ----------
   document.addEventListener("contextmenu", (e) => e.preventDefault());
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showPage(t.dataset.page)));
-  window.addEventListener("resize", () => { if (state.page === "monitor") drawMonitorGraph(); });
+  // 1280×720으로 짠 화면을 브라우저 크기에 맞춰 통째로 늘리거나 줄인다 (본체 화면에서는 1배)
+  function fitScreen() {
+    const s = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+    document.body.style.transform = `translate(-50%, -50%) scale(${s})`;
+  }
+  window.addEventListener("resize", fitScreen);
+  fitScreen();
   buildMonitor();
   updateTop();
   setInterval(refresh, 1000);

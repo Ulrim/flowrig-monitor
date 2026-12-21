@@ -135,7 +135,11 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `POST /api/calibration/zero`, `GET /api/calibration/measure`, `POST /api/calibration/current` | 영점 맞춤, 전류 2점 보정 |
 | `GET /api/diagnostics` | 모듈·수온 센서별 통신 상태 |
 
-서버는 기본으로 `127.0.0.1`에서만 열린다. `server.lan_access: true`일 때만 같은 망에서 접속할 수 있다.
+| `GET /api/system/network`, `POST /api/system/restart` | 다른 기기 접속 상태·주소, 프로그램 다시 시작(시험 중 거부) |
+
+화면은 1280×720으로 짜여 있고 다른 크기의 브라우저에서는 통째로 늘거나 줄어든다.
+`server.lan_access: true`이면 같은 망의 PC·휴대폰 브라우저에서도 볼 수 있다(설정 > 다른 기기 접속에서 켜고 끈다).
+코드 기본값과 예시 설정은 꺼짐(`127.0.0.1`만), 설치 스크립트가 만드는 설정은 켜짐이다. 로그인은 없다.
 
 ## 경보
 
