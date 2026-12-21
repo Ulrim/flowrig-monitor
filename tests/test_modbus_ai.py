@@ -28,6 +28,7 @@ class FakeModules:
     def __init__(self) -> None:
         self.values: dict[int, int] = {1: 0x7EEE, 2: 0x7BCE}
         self.requests: list[bytes] = []
+        self.written: list[tuple[int, int, bytes]] = []
         self.corrupt_crc = False
         self.master_fd, slave_fd = os.openpty()
         self.port = os.ttyname(slave_fd)
@@ -51,6 +52,10 @@ class FakeModules:
                 unit, function = frame[0], frame[1]
                 if unit not in self.values:
                     continue  # 없는 국번은 대답하지 않는다
+                if function == 6:  # 레지스터 쓰기: 받은 그대로 되돌려 준다
+                    self.written.append((unit, int.from_bytes(frame[2:4], "big"), frame[4:6]))
+                    os.write(self.master_fd, frame)
+                    continue
                 body = bytes([unit, function, 2]) + self.values[unit].to_bytes(2, "big")
                 crc = b"\x00\x00" if self.corrupt_crc else crc16(body)
                 os.write(self.master_fd, body + crc)
@@ -118,3 +123,11 @@ def test_missing_port_raises_driver_error():
         d.read_raw(1)
     with pytest.raises(DriverError):  # 다음 주기에도 예외 종류가 같다
         d.read_raw(1)
+
+
+def test_write_register_frame_matches_vendor_document(modules, driver):
+    driver.write_register(1, 0x0032, 2)
+    # 요청서 3절: 01 06 00 32 00 02 A9 C4
+    assert modules.requests[-1] == bytes.fromhex("01 06 00 32 00 02 A9 C4")
+    with pytest.raises(DriverError):
+        driver.write_register(9, 0x0032, 2)

@@ -1,0 +1,24 @@
+# 수류 시험장치 모니터링 서비스
+# install.sh가 @USER@를 화면에 로그인하는 사용자로 바꿔 /etc/systemd/system/에 설치한다.
+[Unit]
+Description=수류 시험장치 모니터링 (flowrig)
+After=local-fs.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+SupplementaryGroups=dialout
+Environment=FLOWRIG_CONFIG=/etc/flowrig/config.yaml
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/opt/flowrig
+ExecStart=/opt/flowrig/.venv/bin/python -m flowrig
+Restart=always
+RestartSec=3
+# 로그는 journal로 간다:  journalctl -u flowrig -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

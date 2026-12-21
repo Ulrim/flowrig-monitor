@@ -71,5 +71,18 @@ class ModbusAnalogInput(AnalogInputDriver):
             raise DriverError(f"국번 {unit_id} 모듈의 응답에 값이 없습니다")
         return int(rr.registers[0])
 
+    def write_register(self, unit_id: int, address: int, value: int) -> None:
+        """레지스터 하나에 값을 쓴다(기능 코드 0x06). 국번·통신 속도 변경 도구에서 쓴다."""
+        self._ensure_connected()
+        try:
+            rr = self._client.write_register(address, value, **{self._unit_kw: unit_id})
+        except ModbusException as exc:
+            raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다: {exc}") from exc
+        except OSError as exc:
+            self._client.close()
+            raise DriverError(f"통신 포트 오류: {exc}") from exc
+        if rr.isError():
+            raise DriverError(f"국번 {unit_id} 모듈이 쓰기를 거부했습니다: {rr}")
+
     def close(self) -> None:
         self._client.close()

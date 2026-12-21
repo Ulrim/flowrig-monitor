@@ -5,6 +5,8 @@
 
 개발 사양은 `모니터링_프로그램_개발_요청서_Claude_Code용.md`에 있다.
 
+문서: 화면 사용법은 [`docs/사용설명서.md`](docs/사용설명서.md), 설치·장치 연결·점검은 [`docs/운영.md`](docs/운영.md).
+
 ## 진행 상황
 
 | 단계 | 내용 | 상태 |
@@ -12,11 +14,12 @@
 | 0 | 프로젝트 골격, 설정 읽기·검증, 모의 드라이버, README | 완료 |
 | 1 | 드라이버(modbus_ai·w1_temp), 환산·보정, 수집 루프 | 완료 |
 | 2 | 저장부, 시험 관리, CSV, 보관 정리 | 완료 |
-| 3 | API·WebSocket | 예정 |
-| 4 | 화면 4종 | 예정 |
-| 5 | 경보, 오류 처리, 중단된 시험 복구 | 예정 |
-| 6 | 설치 스크립트, 자동 실행 | 예정 |
-| 7~8 | 실제 장치 연결, 연속 시험 | 예정 |
+| 3 | API·WebSocket | 완료 |
+| 4 | 화면 4종 | 완료 |
+| 5 | 경보, 오류 처리, 중단된 시험 복구 | 완료 |
+| 6 | 설치 스크립트, 자동 실행 | 작성함. 실제 라즈베리파이에서 확인 필요 |
+| 7 | 실제 장치 연결 도구(`tools/`) | 작성함. 모의 장치로만 확인, 실물 확인 필요 |
+| 8 | 연속 시험, 문서 | 문서와 점검 도구 완료. 장치에서 24시간·전원 차단 시험 필요 |
 
 ## 개발 실행 방법
 
@@ -43,13 +46,15 @@ pytest -m slow      # 60초 주기 오차 시험 (±50 ms 이내)
 `config/config.yaml`의 `mode`가 `sim`이면 실제 장치 없이 동작한다(예시 파일의 기본값).
 
 ```bash
-python -m flowrig --verbose
+python -m flowrig
 ```
+
+브라우저에서 <http://127.0.0.1:8080/>을 열면 화면이 보인다(1280×720 기준). API 문서는 <http://127.0.0.1:8080/docs>.
 
 | 인자 | 내용 |
 |---|---|
 | `--config 경로` | 설정 파일을 직접 지정 |
-| `--verbose` | 매 주기 값을 출력. 없으면 10초마다 한 줄 |
+| `--verbose` | 매 주기 값을 출력. 없으면 60초마다 한 줄 |
 | `--duration 초` | 지정한 시간만 실행하고 종료 |
 
 출력 예 (`--verbose`이면 끝에 채널별 전류가 붙는다. 빈 값은 `--`):
@@ -72,6 +77,11 @@ python -m flowrig --verbose
 |---|---|---|
 | `sim.wire_break: [PT1]` | `FLOWRIG_SIM_WIRE_BREAK=PT1` | 해당 채널 전류를 0 mA로(단선). 쉼표로 여러 채널 |
 | `sim.no_response: [FT1]` | `FLOWRIG_SIM_NO_RESPONSE=FT1` | 해당 채널 모듈이 응답하지 않음 |
+| `sim.over_range: [PT1]` | `FLOWRIG_SIM_OVER_RANGE=PT1` | 해당 채널 전류를 범위 초과로 |
+| `sim.temp_no_response: [TT1]` | `FLOWRIG_SIM_TEMP_NO_RESPONSE=TT1` | 해당 수온 센서가 응답하지 않음 |
+| `sim.flow_low: true` | `FLOWRIG_SIM_FLOW_LOW=1` | 유량이 경보 기준 아래로 |
+| `sim.dp_high: true` | `FLOWRIG_SIM_DP_HIGH=1` | 차압이 경보 기준 위로 |
+| `sim.p_in_high: true` | `FLOWRIG_SIM_P_IN_HIGH=1` | 전단 압력이 경보 기준 위로 |
 | `sim.temp_spike: true` | `FLOWRIG_SIM_TEMP_SPIKE=1` | 수온이 초당 0.5 ℃씩 최대 30 ℃ 더 오름 |
 | `sim.read_delay_ms: 20` | | 모듈 한 번 읽는 데 걸리는 시간 흉내(실제 장치는 약 20 ms) |
 
@@ -108,11 +118,51 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 - CSV는 UTF-8 BOM, 쉼표 구분, 한글 머리글이며 파일명은 `시험번호_시편명_YYYYMMDD_HHMM.csv`이다.
   빈 값은 빈 칸, 상태 열은 `정상` 또는 `PT1 단선; TT2 무응답`처럼 적는다
 
-시험 시작·종료와 CSV 내보내기를 화면에서 다루는 것은 3~4단계에서 붙는다.
+## 화면과 API
+
+화면은 `src/flowrig/static/`의 정적 HTML·CSS·JS이고 그래프는 함께 넣어 둔 uPlot을 쓴다(외부 망 불필요).
+모니터링·시험·기록·설정 네 화면이며 한글 자판과 숫자판이 화면 안에 있다.
+
+| 경로 | 내용 |
+|---|---|
+| `GET /api/status`, `WS /ws/live` | 현재값, 통신 상태, 진행 중 시험, 활성 경보 (WebSocket은 주기마다 전송) |
+| `GET /api/samples` | 기간 조회. 점이 많으면 1500점 이하로 추린다 |
+| `GET·POST /api/tests`, `GET·PATCH /api/tests/{id}` | 시험 목록·시작·조회·수정 |
+| `POST /api/tests/{id}/stop`, `/resume` | 시험 종료, 중단된 시험 이어서 기록 |
+| `GET /api/tests/{id}/csv`, `POST /api/tests/{id}/export`, `GET /api/export/targets` | CSV 내려받기, USB에 저장, 꽂혀 있는 USB 목록 |
+| `GET /api/alarms` | 경보 목록 |
+| `GET·PUT /api/config` | 설정 조회·저장 |
+| `POST /api/calibration/zero`, `GET /api/calibration/measure`, `POST /api/calibration/current` | 영점 맞춤, 전류 2점 보정 |
+| `GET /api/diagnostics` | 모듈·수온 센서별 통신 상태 |
+
+서버는 기본으로 `127.0.0.1`에서만 열린다. `server.lan_access: true`일 때만 같은 망에서 접속할 수 있다.
+
+## 경보
+
+발생은 즉시(유량 낮음만 시험 중 10초 유지), 해제는 5초 이상 정상일 때. 화면에만 표시하고 `alarms` 표에 기록한다.
+수온 높음, 유량 낮음, 차압 높음, 전단 압력 높음, 채널별 단선·범위 초과·모듈 무응답, 수온 센서 무응답.
+
+## 도구
+
+실제 장치를 연결할 때 쓴다. 자세한 절차는 `docs/운영.md`.
+
+| 도구 | 내용 |
+|---|---|
+| `tools/probe_modbus.py` | 통신선의 모듈을 찾고 원시값·전류를 보여 준다 |
+| `tools/set_address.py` | 모듈 국번 변경 |
+| `tools/calibrate.py` | 전류 2점 보정값 계산·저장 |
+| `tools/check_loss.py` | 저장된 측정값의 누락 비율 계산 |
+
+화면 흐름 점검(Playwright 필요, 서버를 모의 모드로 띄운 뒤):
+
+```bash
+LANG=C.UTF-8 node tests/e2e/screen_flow.js
+```
 
 ## 설치 방법
 
-라즈베리파이 설치 스크립트(`deploy/install.sh`)는 6단계에서 추가한다.
+라즈베리파이에서 `sudo ./deploy/install.sh` 후 재부팅한다. 자세한 내용과 설치 후 확인 항목은 `docs/운영.md`.
+설치 스크립트는 실제 라즈베리파이에서 아직 돌려 보지 못했다.
 
 ## 설정 항목
 
@@ -147,6 +197,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `alarms.p_in_high_bar` | 5.0 | 전단 압력 높음 경보 기준(bar) |
 | `alarms.wire_break_mA` / `over_range_mA` | 3.6 / 21.0 | 단선·범위 초과 판정 전류 |
 | `alarms.module_timeout_s` / `temp_timeout_s` | 5 / 10 | 모듈·수온 센서 무응답 경보까지의 시간(초) |
+| `server.port` / `lan_access` | 8080 / false | 포트, 같은 망 접속 허용(기본은 본체에서만) |
 | `retention.idle_days` | 30 | 시험 중이 아닌 데이터 보관 기간(일) |
 | `sim.*` | | 모의 모드 오류 재현 스위치(위 표) |
 
@@ -154,16 +205,20 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 
 ```
 config/config.example.yaml   설정 예시
+deploy/                      install.sh, flowrig.service, kiosk.sh, kiosk.desktop
+docs/                        사용설명서, 운영 문서
+tools/                       장치 연결 도구
 src/flowrig/
   main.py                    진입점
   config.py                  설정 읽기·검증·저장
   convert.py                 환산·보정, 단선 판정, 상태 비트
   collector.py               주기 수집, 수온 읽기 스레드
-  storage.py                 SQLite 저장, 시험 기록, CSV, 보관 정리
+  storage.py                 SQLite 저장, 시험 기록, CSV, 경보 기록, 보관 정리
   recorder.py                수집 결과 저장, 시험 시작·종료·이어서 기록
-  drivers/base.py            드라이버 공통 형식
-  drivers/modbus_ai.py       JK-420MA-C01-CH1 (RS485 Modbus RTU)
-  drivers/w1_temp.py         DS18B20 (1-Wire)
-  drivers/simulator.py       모의 드라이버
-tests/                       자동 시험
+  alarm.py                   경보 판정
+  runtime.py                 부품 조립, 설정 적용, 영점·보정, 통신 점검
+  api.py                     REST API, WebSocket
+  drivers/                   base, modbus_ai(RS485), w1_temp(DS18B20), simulator(모의)
+  static/                    화면(HTML·CSS·JS), vendor/uPlot
+tests/                       자동 시험, e2e/ 화면 흐름 점검
 ```

@@ -1,0 +1,51 @@
+#!/bin/bash
+# 로그인 후 자동 실행: 화면을 가로로 돌리고 Chromium을 전체화면으로 띄운다.
+# 설정은 /etc/flowrig/kiosk.conf 에서 바꾼다.
+
+ROTATE=90                         # 화면 회전: 90 | 270 | normal (거꾸로 보이면 270으로)
+URL=http://127.0.0.1:8080/
+[ -r /etc/flowrig/kiosk.conf ] && . /etc/flowrig/kiosk.conf
+
+# 한글 파일명 저장 등을 위해 UTF-8 로캘을 보장한다
+case "${LANG:-}" in *UTF-8*|*utf8*) ;; *) export LANG=C.UTF-8 ;; esac
+
+# 화면 회전. 데스크톱에서는 터치 좌표가 함께 돌아간다.
+if command -v wlr-randr >/dev/null 2>&1; then
+    for _ in $(seq 1 20); do
+        OUTPUT=$(wlr-randr 2>/dev/null | awk '/^DSI-/ {print $1; exit}')
+        [ -n "$OUTPUT" ] && break
+        sleep 0.5
+    done
+    if [ -n "$OUTPUT" ]; then
+        wlr-randr --output "$OUTPUT" --transform "$ROTATE"
+    fi
+fi
+
+# 프로그램이 응답할 때까지 기다린다(최대 90초)
+for _ in $(seq 1 90); do
+    curl -fs -o /dev/null "${URL}api/status" && break
+    sleep 1
+done
+
+BROWSER=$(command -v chromium || command -v chromium-browser)
+if [ -z "$BROWSER" ]; then
+    echo "chromium을 찾지 못했습니다" >&2
+    exit 1
+fi
+
+# 비정상 종료 뒤의 '복원하시겠습니까' 창이 뜨지 않게 한다
+PROFILE="$HOME/.config/flowrig-kiosk"
+mkdir -p "$PROFILE"
+
+while true; do
+    "$BROWSER" --kiosk "$URL" \
+        --user-data-dir="$PROFILE" \
+        --ozone-platform=wayland \
+        --no-first-run --noerrdialogs --disable-infobars \
+        --disable-session-crashed-bubble --hide-crash-restore-bubble \
+        --disable-features=Translate,TranslateUI \
+        --disable-pinch --overscroll-history-navigation=0 \
+        --check-for-update-interval=31536000 \
+        --password-store=basic
+    sleep 2   # 브라우저가 죽으면 다시 띄운다
+done

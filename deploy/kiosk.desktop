@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=flowrig 화면
+Comment=수류 시험장치 모니터링 전체화면
+Exec=/opt/flowrig/deploy/kiosk.sh
+X-GNOME-Autostart-enabled=true
+NoDisplay=true
