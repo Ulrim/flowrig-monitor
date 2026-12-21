@@ -55,6 +55,9 @@ def test_omitted_sections_get_defaults():
         (lambda d: d["modbus_ai"].update(reads_per_sample=0), "1 이상이어야 합니다"),
         (lambda d: d["sim"].update(wire_break=["PT9"]), "PT9"),
         (lambda d: d["display"].update(pressure_unit="psi"), "display.pressure_unit"),
+        (lambda d: d["channels"].pop("CT1"), "channels에는 PT1, PT2, FT1, CT1"),
+        (lambda d: d["temperature"].pop("TT2"), "temperature에는 TT1, TT2"),
+        (lambda d: d["channels"]["PT1"].update(unit="psi"), "channels.PT1.unit"),
     ],
 )
 def test_invalid_values_are_reported(mutate, expected):

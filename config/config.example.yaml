@@ -54,3 +54,4 @@ sim:                    # 모의 모드 오류 재현 스위치 (mode: sim 일 �
   wire_break: []        # 단선으로 만들 채널. 예: [PT1]
   no_response: []       # 무응답으로 만들 채널. 예: [FT1]
   temp_spike: false     # true 이면 수온이 빠르게 오른다
+  read_delay_ms: 0      # 모듈 한 번 읽는 데 걸리는 시간 흉내(ms). 실제 장치는 약 20

@@ -3,28 +3,18 @@ from statistics import mean
 
 import pytest
 
-from flowrig.config import Config, apply_sim_env, load_config
+from flowrig.config import Config, apply_sim_env
+from flowrig.convert import BAR_PER_KGF_CM2
 from flowrig.drivers.base import DriverError
-from flowrig.drivers.simulator import BAR_PER_KGF_CM2, create_sim_drivers
+from flowrig.drivers.simulator import create_sim_drivers
 from flowrig.main import main
 
 EXAMPLE = Path(__file__).parent.parent / "config" / "config.example.yaml"
 
 
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-@pytest.fixture
-def cfg() -> Config:
-    return load_config(EXAMPLE)
-
-
 def make(cfg: Config, **env):
+    from conftest import FakeClock
+
     clock = FakeClock()
     ai, temp = create_sim_drivers(apply_sim_env(cfg, env), clock=clock, seed=1)
     return ai, temp, clock
@@ -101,8 +91,9 @@ def test_main_logs_sim_values(caplog, monkeypatch):
     monkeypatch.setenv("FLOWRIG_SIM_NO_RESPONSE", "CT1")
     with caplog.at_level("INFO", logger="flowrig"):
         assert main(["--config", str(EXAMPLE), "--duration", "0.1"]) == 0
-    assert "PT1=" in caplog.text and "mA" in caplog.text and "TT1=" in caplog.text
-    assert "CT1=무응답" in caplog.text
+    assert "전단 2." in caplog.text and "유량 " in caplog.text and "수온 22." in caplog.text
+    assert "전도도 -- µS/cm" in caplog.text and "CT1=무응답" in caplog.text
+    assert "수집 종료: 1주기" in caplog.text
 
 
 def test_main_reports_missing_config(tmp_path, caplog):

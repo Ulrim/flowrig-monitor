@@ -1,0 +1,307 @@
+"""수집 (요청서 8절).
+
+- TemperaturePoller: 느린 수온 센서를 별도 스레드에서 읽어 최신값을 유지한다
+- Collector: 주기마다 모듈을 읽어 환산하고 Sample을 구독자에게 전달한다
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from flowrig.config import CHANNEL_KEYS, TEMPERATURE_KEYS, Config
+from flowrig.convert import (
+    NO_RESPONSE,
+    ChannelReading,
+    convert_channel,
+    differential,
+    status_bits,
+    to_bar,
+)
+from flowrig.drivers.base import AnalogInputDriver, TemperatureDriver
+
+log = logging.getLogger(__name__)
+
+READ_BUDGET_RATIO = 0.7  # 한 주기에서 모듈 읽기에 쓰는 시간의 상한
+TEMP_FRESH_S = 5.0  # 이보다 오래된 수온은 빈 값으로 본다
+
+
+@dataclass(frozen=True)
+class Sample:
+    """한 주기의 결과. 압력은 bar."""
+
+    ts: datetime  # 현지 시각 + 오프셋
+    channels: dict[str, ChannelReading]
+    p_in_bar: float | None
+    p_out_bar: float | None
+    dp_bar: float | None
+    flow_lpm: float | None
+    cond_us: float | None
+    temp_in_c: float | None
+    temp_tank_c: float | None
+    total_l: float  # 적산 유량. reset_total() 이후 누적
+    status: int  # convert.status_bits 참조
+
+
+@dataclass
+class ModuleStats:
+    """통신 점검용 모듈별 통계."""
+
+    last_response_ms: float | None = None
+    error_count: int = 0
+    failing_since: float | None = None  # 연속 실패가 시작된 시각(monotonic). 정상이면 None
+
+
+@dataclass
+class TimingStats:
+    cycles: int = 0
+    max_start_error_s: float = 0.0  # 예정 시각 대비 주기 시작 오차의 최대 절댓값
+    max_cycle_s: float = 0.0
+    overruns: int = 0  # 주기를 넘겨 건너뛴 횟수
+
+
+@dataclass
+class _TempState:
+    value: float | None = None
+    read_at: float | None = None  # 마지막으로 읽기에 성공한 시각(monotonic)
+    failing: bool = False
+
+
+class TemperaturePoller:
+    """수온 센서를 계속 읽어 최신값을 들고 있는다."""
+
+    def __init__(
+        self,
+        config: Config,
+        driver: TemperatureDriver,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._cfg = config
+        self._driver = driver
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._state = {key: _TempState() for key in config.temperature}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def poll_once(self) -> None:
+        for key, sensor in self._cfg.temperature.items():
+            state = self._state[key]
+            try:
+                value = self._driver.read_celsius(sensor.w1_id) + sensor.offset
+            except Exception as exc:  # 어떤 오류든 기록하고 다음 센서로
+                if not state.failing:
+                    log.warning("수온 센서 %s 읽기 실패: %s", key, exc)
+                state.failing = True
+                continue
+            if state.failing:
+                log.info("수온 센서 %s 정상으로 돌아옴", key)
+            with self._lock:
+                state.value, state.read_at, state.failing = value, self._clock(), False
+
+    def latest(self, key: str) -> float | None:
+        """최신 수온. 읽은 적이 없거나 너무 오래되었으면 None."""
+        with self._lock:
+            state = self._state[key]
+            if state.read_at is None or self._clock() - state.read_at > TEMP_FRESH_S:
+                return None
+            return state.value
+
+    def last_ok_age_s(self, key: str) -> float | None:
+        """마지막 성공 이후 지난 시간. 한 번도 못 읽었으면 None."""
+        with self._lock:
+            read_at = self._state[key].read_at
+        return None if read_at is None else self._clock() - read_at
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="flowrig-temp", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        interval = self._cfg.sample_interval_s
+        while not self._stop.is_set():
+            began = self._clock()
+            try:
+                self.poll_once()
+            except Exception:
+                log.exception("수온 읽기 작업 오류")
+            self._stop.wait(max(0.1, interval - (self._clock() - began)))
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+            self._thread = None
+
+
+@dataclass
+class Collector:
+    config: Config
+    ai: AnalogInputDriver
+    temps: TemperaturePoller
+    clock: Callable[[], float] = time.monotonic
+    stats: dict[str, ModuleStats] = field(init=False)
+    timing: TimingStats = field(init=False, default_factory=TimingStats)
+
+    def __post_init__(self) -> None:
+        self.stats = {key: ModuleStats() for key in CHANNEL_KEYS}
+        self._subscribers: list[Callable[[Sample], None]] = []
+        self._total_l = 0.0
+        self._reset_total = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # --- 구독 ---------------------------------------------------------------
+
+    def subscribe(self, callback: Callable[[Sample], None]) -> None:
+        """주기마다 Sample을 받을 함수를 등록한다. 수집 스레드에서 불린다."""
+        self._subscribers.append(callback)
+
+    def reset_total(self) -> None:
+        """적산 유량을 0으로 되돌린다(시험 시작 시). 다음 주기부터 적용."""
+        self._reset_total.set()
+
+    # --- 한 주기 -------------------------------------------------------------
+
+    def _read_channel(self, key: str, deadline: float) -> ChannelReading:
+        """모듈 하나를 reads_per_sample회 읽어 평균한다.
+
+        실패하면 이 주기 안에서 한 번만 다시 시도한다. 이미 연속 실패 중인 모듈은
+        응답 대기로 주기를 잡아먹지 않도록 한 번만 시도한다.
+        """
+        ch = self.config.channels[key]
+        st = self.stats[key]
+        retries_left = 0 if st.failing_since is not None else 1
+        raws: list[int] = []
+        last_error: Exception | None = None
+        while len(raws) < self.config.modbus_ai.reads_per_sample:
+            began = self.clock()
+            if raws and began >= deadline:
+                break  # 시간 예산 소진: 읽은 만큼만 평균
+            try:
+                raws.append(self.ai.read_raw(ch.unit_id))
+                st.last_response_ms = (self.clock() - began) * 1000.0
+            except Exception as exc:  # 드라이버의 어떤 오류든 이 채널의 실패로 처리
+                st.error_count += 1
+                last_error = exc
+                if retries_left == 0:
+                    break
+                retries_left -= 1
+        if not raws:
+            if st.failing_since is None:
+                st.failing_since = self.clock()
+                log.warning("모듈 %s(국번 %d) 무응답: %s", key, ch.unit_id, last_error)
+            return NO_RESPONSE
+        if st.failing_since is not None:
+            st.failing_since = None
+            log.info("모듈 %s(국번 %d) 응답 회복", key, ch.unit_id)
+        return convert_channel(sum(raws) / len(raws), ch, self.config.modbus_ai, self.config.alarms)
+
+    def run_cycle(self) -> Sample:
+        """모듈 4개를 차례로 읽고 Sample을 만든다. 하나가 실패해도 나머지는 계속 읽는다."""
+        cfg = self.config
+        began = self.clock()
+        budget = cfg.sample_interval_s * READ_BUDGET_RATIO
+        readings: dict[str, ChannelReading] = {}
+        for i, key in enumerate(CHANNEL_KEYS):
+            deadline = began + budget * (i + 1) / len(CHANNEL_KEYS)
+            readings[key] = self._read_channel(key, deadline)
+
+        def pressure(key: str) -> float | None:
+            value = readings[key].value
+            return None if value is None else to_bar(value, cfg.channels[key].unit)
+
+        temps = {key: self.temps.latest(key) for key in TEMPERATURE_KEYS}
+        flow = readings["FT1"].value
+        if self._reset_total.is_set():
+            self._reset_total.clear()
+            self._total_l = 0.0
+        elif flow is not None:
+            self._total_l += flow / 60.0 * cfg.sample_interval_s
+        p_in, p_out = pressure("PT1"), pressure("PT2")
+        return Sample(
+            ts=datetime.now().astimezone(),
+            channels=readings,
+            p_in_bar=p_in,
+            p_out_bar=p_out,
+            dp_bar=differential(p_in, p_out),
+            flow_lpm=flow,
+            cond_us=readings["CT1"].value,
+            temp_in_c=temps["TT1"],
+            temp_tank_c=temps["TT2"],
+            total_l=self._total_l,
+            status=status_bits(readings, temps),
+        )
+
+    def _publish(self, sample: Sample) -> None:
+        for callback in self._subscribers:
+            try:
+                callback(sample)
+            except Exception:
+                log.exception("수집 결과 전달 중 오류")
+
+    # --- 주기 반복 -----------------------------------------------------------
+
+    def run(self, duration_s: float | None = None) -> None:
+        """멈추라고 할 때까지(또는 duration_s 동안) 주기를 반복한다.
+
+        시작 시각에서 주기의 정수배로 다음 시각을 계산하므로 지연이 쌓이지 않는다.
+        """
+        interval = self.config.sample_interval_s
+        t0 = self.clock()
+        tick = 0
+        while not self._stop.is_set():
+            scheduled = t0 + tick * interval
+            if duration_s is not None and tick * interval >= duration_s - 1e-9:
+                break
+            if self._stop.wait(max(0.0, scheduled - self.clock())):
+                break
+            started = self.clock()
+            try:
+                self._publish(self.run_cycle())
+            except Exception:  # 수집부는 예외로 멈추지 않는다
+                log.exception("수집 주기 오류, 다음 주기로 넘어갑니다")
+            finished = self.clock()
+            t = self.timing
+            t.cycles += 1
+            t.max_start_error_s = max(t.max_start_error_s, abs(started - scheduled))
+            t.max_cycle_s = max(t.max_cycle_s, finished - started)
+            next_tick = tick + 1
+            if finished > t0 + next_tick * interval:
+                # 주기를 넘겼다: 밀린 주기를 몰아서 돌지 않고 다음 정시로 건너뛴다
+                next_tick = math.ceil((finished - t0) / interval)
+                t.overruns += 1
+                if t.overruns == 1 or t.overruns % 60 == 0:
+                    log.warning(
+                        "수집이 주기(%.1f초)를 넘겼습니다: %.2f초 (누적 %d회)",
+                        interval,
+                        finished - started,
+                        t.overruns,
+                    )
+            tick = next_tick
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self.run, name="flowrig-collector", daemon=True)
+        self._thread.start()
+
+    def request_stop(self) -> None:
+        """run()이 이번 주기를 마치고 끝나게 한다. 신호 처리기에서 불러도 된다."""
+        self._stop.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+            self._thread = None
+
+    def failing_for_s(self, key: str) -> float | None:
+        """모듈이 연속으로 실패한 시간. 정상이면 None."""
+        since = self.stats[key].failing_since
+        return None if since is None else self.clock() - since

@@ -16,6 +16,12 @@ ENV_SIM_WIRE_BREAK = "FLOWRIG_SIM_WIRE_BREAK"
 ENV_SIM_NO_RESPONSE = "FLOWRIG_SIM_NO_RESPONSE"
 ENV_SIM_TEMP_SPIKE = "FLOWRIG_SIM_TEMP_SPIKE"
 
+# 저장 형식(9절)이 이 태그들에 맞춰져 있으므로 채널 구성은 고정이다
+CHANNEL_KEYS = ("PT1", "PT2", "FT1", "CT1")
+TEMPERATURE_KEYS = ("TT1", "TT2")
+PRESSURE_KEYS = ("PT1", "PT2")
+PRESSURE_UNITS = ("bar", "kgf/cm2", "kPa")
+
 DEFAULT_PATHS = (Path("config/config.yaml"), Path("/etc/flowrig/config.yaml"))
 
 
@@ -100,6 +106,7 @@ class SimConfig(_Model):
     wire_break: list[str] = Field(default_factory=list)
     no_response: list[str] = Field(default_factory=list)
     temp_spike: bool = False
+    read_delay_ms: float = Field(0.0, ge=0)  # 모듈 한 번 읽는 데 걸리는 시간 흉내
 
 
 class Config(_Model):
@@ -116,6 +123,17 @@ class Config(_Model):
 
     @model_validator(mode="after")
     def _check_cross_references(self) -> Config:
+        if set(self.channels) != set(CHANNEL_KEYS):
+            raise ValueError(f"channels에는 {', '.join(CHANNEL_KEYS)}가 정확히 있어야 합니다")
+        if set(self.temperature) != set(TEMPERATURE_KEYS):
+            raise ValueError(
+                f"temperature에는 {', '.join(TEMPERATURE_KEYS)}가 정확히 있어야 합니다"
+            )
+        for key in PRESSURE_KEYS:
+            if self.channels[key].unit not in PRESSURE_UNITS:
+                raise ValueError(
+                    f"channels.{key}.unit은 {', '.join(PRESSURE_UNITS)} 중 하나여야 합니다"
+                )
         seen: dict[int, str] = {}
         for key, ch in self.channels.items():
             if ch.unit_id in seen:

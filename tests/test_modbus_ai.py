@@ -1,0 +1,120 @@
+"""ModbusAnalogInput을 가짜 직렬 포트(pty) 건너편의 모의 JK 모듈과 실제로 통신시켜 확인한다."""
+
+import os
+import sys
+import threading
+
+import pytest
+
+from flowrig.config import ModbusAiConfig, SerialConfig
+from flowrig.drivers.base import DriverError
+from flowrig.drivers.modbus_ai import ModbusAnalogInput
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pty가 필요하다")
+
+
+def crc16(data: bytes) -> bytes:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+    return crc.to_bytes(2, "little")
+
+
+class FakeModules:
+    """국번별 원시값을 가진 Modbus RTU 응답기. 받은 요청을 requests에 남긴다."""
+
+    def __init__(self) -> None:
+        self.values: dict[int, int] = {1: 0x7EEE, 2: 0x7BCE}
+        self.requests: list[bytes] = []
+        self.corrupt_crc = False
+        self.master_fd, slave_fd = os.openpty()
+        self.port = os.ttyname(slave_fd)
+        self._slave_fd = slave_fd
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        buf = b""
+        while True:
+            try:
+                chunk = os.read(self.master_fd, 64)
+            except OSError:
+                return
+            if not chunk:
+                return
+            buf += chunk
+            while len(buf) >= 8:
+                frame, buf = buf[:8], buf[8:]
+                self.requests.append(frame)
+                unit, function = frame[0], frame[1]
+                if unit not in self.values:
+                    continue  # 없는 국번은 대답하지 않는다
+                body = bytes([unit, function, 2]) + self.values[unit].to_bytes(2, "big")
+                crc = b"\x00\x00" if self.corrupt_crc else crc16(body)
+                os.write(self.master_fd, body + crc)
+
+    def close(self) -> None:
+        os.close(self.master_fd)
+        os.close(self._slave_fd)
+
+
+@pytest.fixture
+def modules():
+    m = FakeModules()
+    yield m
+    m.close()
+
+
+@pytest.fixture
+def driver(modules):
+    d = ModbusAnalogInput(SerialConfig(port=modules.port, timeout_s=0.2), ModbusAiConfig())
+    yield d
+    d.close()
+
+
+def test_request_frame_matches_vendor_document(modules, driver):
+    assert driver.read_raw(1) == 0x7EEE
+    # 요청서 3절: 01 04 00 00 00 01 31 CA
+    assert modules.requests[0] == bytes.fromhex("01 04 00 00 00 01 31 CA")
+
+
+def test_reads_each_unit(modules, driver):
+    assert driver.read_raw(2) == 0x7BCE
+    assert modules.requests[-1][:2] == b"\x02\x04"
+    modules.values[1] = 34980
+    assert driver.read_raw(1) == 34980
+
+
+def test_silent_unit_raises_then_bus_recovers(modules, driver):
+    with pytest.raises(DriverError):
+        driver.read_raw(3)
+    assert driver.read_raw(1) == 0x7EEE
+
+
+def test_bad_crc_raises(modules, driver):
+    modules.corrupt_crc = True
+    with pytest.raises(DriverError):
+        driver.read_raw(1)
+    modules.corrupt_crc = False
+    assert driver.read_raw(1) == 0x7EEE
+
+
+def test_function_3_uses_holding_registers(modules):
+    d = ModbusAnalogInput(
+        SerialConfig(port=modules.port, timeout_s=0.2), ModbusAiConfig(function=3)
+    )
+    try:
+        assert d.read_raw(1) == 0x7EEE
+        assert modules.requests[-1][1] == 3
+    finally:
+        d.close()
+
+
+def test_missing_port_raises_driver_error():
+    d = ModbusAnalogInput(SerialConfig(port="/dev/does-not-exist"), ModbusAiConfig())
+    with pytest.raises(DriverError, match="포트"):
+        d.read_raw(1)
+    with pytest.raises(DriverError):  # 다음 주기에도 예외 종류가 같다
+        d.read_raw(1)

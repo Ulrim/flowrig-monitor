@@ -10,10 +10,9 @@ import random
 import time
 from collections.abc import Callable
 
-from flowrig.config import Config
+from flowrig.config import PRESSURE_KEYS, Config
+from flowrig.convert import from_bar
 from flowrig.drivers.base import AnalogInputDriver, DriverError, TemperatureDriver
-
-BAR_PER_KGF_CM2 = 0.980665
 
 FLOW_LPM = 8.0
 P_IN_BAR = 2.5
@@ -62,11 +61,7 @@ class Simulator:
             return P_IN_BAR - dp + self._noise(0.005)
         if key == "FT1":
             return FLOW_LPM + self._noise(0.05)
-        if key == "CT1":
-            return COND_US + self._noise(1.0)
-        # 요청서에 없는 채널을 설정에 더한 경우: 범위의 가운데 값
-        ch = self._cfg.channels[key]
-        return (ch.min + ch.max) / 2
+        return COND_US + self._noise(1.0)
 
     def current_ma(self, key: str) -> float:
         """센서가 내보내는 전류(mA)."""
@@ -74,16 +69,16 @@ class Simulator:
             return WIRE_BREAK_MA
         ch = self._cfg.channels[key]
         value = self.physical(key)
-        if ch.unit == "kgf/cm2":
-            value /= BAR_PER_KGF_CM2
-        elif ch.unit == "kPa":
-            value *= 100.0
+        if key in PRESSURE_KEYS:
+            value = from_bar(value, ch.unit)
         return 4.0 + (value - ch.min) / (ch.max - ch.min) * 16.0
 
     def read_raw(self, unit_id: int) -> int:
         key = self._key_by_unit.get(unit_id)
         if key is None or key in self._cfg.sim.no_response:
             raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다 (모의)")
+        if self._cfg.sim.read_delay_ms:
+            time.sleep(self._cfg.sim.read_delay_ms / 1000.0)
         ai = self._cfg.modbus_ai
         raw = round(ai.raw_offset + self.current_ma(key) * ai.raw_per_mA)
         return max(0, min(0xFFFF, raw))
