@@ -27,10 +27,10 @@
   }
 
   // 글자 입력. 확인하면 문자열, 취소하면 null로 끝난다.
-  function textInput({ label, value = "", maxLength = 60 }) {
+  function textInput({ label, value = "", maxLength = 60, lang: startLang = "ko" }) {
     return new Promise((resolve) => {
       let keys = Hangul.decompose(value);
-      let lang = "ko";
+      let lang = startLang;
       let shift = false;
       const root = el("div", "kb");
       const top = el("div", "kb-top");

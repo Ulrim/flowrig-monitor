@@ -110,6 +110,24 @@ class ServerConfig(_Model):
         return "0.0.0.0" if self.lan_access else "127.0.0.1"
 
 
+class CloudConfig(_Model):
+    """외부 저장소(Supabase)로 올리기."""
+
+    enabled: bool = False
+    url: str = ""  # https://xxxx.supabase.co
+    key: str = ""  # 공개용 키(publishable key). 비밀 키를 넣지 않는다
+    device_name: str = Field("수류 시험장치", max_length=80)
+    push_interval_s: float = Field(5.0, ge=1, le=3600)
+    viewer_url: str = ""  # 외부에서 보는 웹 화면 주소(안내용)
+
+    @model_validator(mode="after")
+    def _check_url(self) -> CloudConfig:
+        local = ("http://127.0.0.1", "http://localhost")  # 개발·점검용
+        if self.url and not self.url.startswith(("https://", *local)):
+            raise ValueError("cloud.url은 https://로 시작해야 합니다")
+        return self
+
+
 class SimConfig(_Model):
     """모의 모드 오류 재현 스위치."""
 
@@ -136,6 +154,7 @@ class Config(_Model):
     alarms: AlarmConfig = Field(default_factory=AlarmConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
+    cloud: CloudConfig = Field(default_factory=CloudConfig)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property

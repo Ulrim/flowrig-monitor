@@ -141,6 +141,18 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 `server.lan_access: true`이면 같은 망의 PC·휴대폰 브라우저에서도 볼 수 있다(설정 > 다른 기기 접속에서 켜고 끈다).
 코드 기본값과 예시 설정은 꺼짐(`127.0.0.1`만), 설치 스크립트가 만드는 설정은 켜짐이다. 로그인은 없다.
 
+## 망 연결과 외부 저장
+
+- `GET /api/network`, `GET·POST /api/network/wifi`: 이더넷·와이파이 상태, 와이파이 찾기·연결(nmcli, 연결은 본체에서만)
+- `GET /api/cloud`: 외부 저장 상태와 연결 코드
+- `cloud.enabled`이면 시험 기록·시험 중 측정값·경보·현재값을 Supabase에 올린다(`src/flowrig/cloud.py`).
+  끊기면 장치에 남겼다가 이어서 올린다. 장치는 처음 연결될 때 스스로 등록해 연결 코드를 받는다
+- `cloud/schema.sql`: 외부 DB의 표와 함수. `cloud/viewer/`: 연결 코드로 보는 읽기 전용 웹 화면(정적 파일)
+- 한 PC에서 끝까지 확인: PostgreSQL에 `cloud/schema.sql`을 넣고 `python tests/e2e/fake_supabase.py`를 띄운 뒤
+  `cloud.url: http://127.0.0.1:54330`으로 실행한다
+
+요청서는 클라우드 전송과 외부망 접속을 범위 밖으로 두었으나, 이후 요청으로 추가했다.
+
 ## 경보
 
 발생은 즉시(유량 낮음만 시험 중 10초 유지), 해제는 5초 이상 정상일 때. 화면에만 표시하고 `alarms` 표에 기록한다.
@@ -202,6 +214,8 @@ LANG=C.UTF-8 node tests/e2e/screen_flow.js
 | `alarms.wire_break_mA` / `over_range_mA` | 3.6 / 21.0 | 단선·범위 초과 판정 전류 |
 | `alarms.module_timeout_s` / `temp_timeout_s` | 5 / 10 | 모듈·수온 센서 무응답 경보까지의 시간(초) |
 | `server.port` / `lan_access` | 8080 / false | 포트, 같은 망 접속 허용(기본은 본체에서만) |
+| `cloud.enabled` / `url` / `key` | false / 빈 값 | 외부 저장 켜기, Supabase 주소와 공개용 키 |
+| `cloud.device_name` / `push_interval_s` / `viewer_url` | 수류 시험장치 / 5 / 빈 값 | 장치 이름, 올리는 간격(초), 웹 화면 주소(안내용) |
 | `retention.idle_days` | 30 | 시험 중이 아닌 데이터 보관 기간(일) |
 | `sim.*` | | 모의 모드 오류 재현 스위치(위 표) |
 
@@ -211,6 +225,7 @@ LANG=C.UTF-8 node tests/e2e/screen_flow.js
 config/config.example.yaml   설정 예시
 deploy/                      install.sh, flowrig.service, kiosk.sh, kiosk.desktop
 docs/                        사용설명서, 운영 문서
+cloud/                       schema.sql(외부 DB), viewer/(외부에서 보는 웹 화면)
 tools/                       장치 연결 도구
 src/flowrig/
   main.py                    진입점
@@ -222,6 +237,8 @@ src/flowrig/
   alarm.py                   경보 판정
   runtime.py                 부품 조립, 설정 적용, 영점·보정, 통신 점검
   api.py                     REST API, WebSocket
+  cloud.py                   외부 저장소로 올리기, 연결 코드
+  network.py                 이더넷·와이파이 (nmcli)
   drivers/                   base, modbus_ai(RS485), w1_temp(DS18B20), simulator(모의)
   static/                    화면(HTML·CSS·JS), vendor/uPlot
 tests/                       자동 시험, e2e/ 화면 흐름 점검

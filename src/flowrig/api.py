@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from flowrig import __version__
 from flowrig.config import CHANNEL_KEYS, ConfigError, parse_config
+from flowrig.network import NetworkError
 from flowrig.runtime import RequestError, Runtime, test_dict
 from flowrig.storage import NotFoundError, StorageError, csv_filename, to_iso
 
@@ -337,6 +338,39 @@ def create_app(rt: Runtime, manage_runtime: bool = True) -> FastAPI:
     def diagnostics() -> dict[str, Any]:
         return rt.diagnostics()
 
+    # --- 망 연결(이더넷·와이파이) ------------------------------------------------
+
+    def _local_only(request: Request) -> None:
+        host = request.client.host if request.client else ""
+        if host not in ("127.0.0.1", "::1"):
+            raise HTTPException(403, "망 설정은 장치 본체의 화면에서만 바꿀 수 있습니다.")
+
+    @app.get("/api/network", summary="이더넷·와이파이 연결 상태", tags=["망·외부 저장"])
+    def network_status() -> dict[str, Any]:
+        return rt.network.status()
+
+    @app.get("/api/network/wifi", summary="주변 와이파이 찾기", tags=["망·외부 저장"])
+    def network_wifi_scan() -> list[dict[str, Any]]:
+        try:
+            return rt.network.scan()
+        except NetworkError as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @app.post("/api/network/wifi", summary="와이파이 연결 (본체 화면에서만)", tags=["망·외부 저장"])
+    def network_wifi_connect(body: WifiConnect, request: Request) -> dict[str, Any]:
+        _local_only(request)
+        try:
+            rt.network.connect(body.ssid, body.password or None)
+        except NetworkError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        rt.storage.add_event("network", f"와이파이 연결: {body.ssid}")
+        rt.cloud.poke()
+        return rt.network.status()
+
+    @app.get("/api/cloud", summary="외부 저장 상태와 연결 코드", tags=["망·외부 저장"])
+    def cloud_status() -> dict[str, Any]:
+        return rt.cloud.status()
+
     # --- 다른 기기 접속 ----------------------------------------------------------
 
     @app.get("/api/system/network", summary="다른 기기 접속 상태와 접속 주소", tags=["설정"])
@@ -365,6 +399,11 @@ def create_app(rt: Runtime, manage_runtime: bool = True) -> FastAPI:
     if STATIC_DIR.is_dir():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
     return app
+
+
+class WifiConnect(BaseModel):
+    ssid: str = Field(min_length=1, max_length=32)
+    password: str | None = Field(None, max_length=63)
 
 
 def lan_addresses() -> list[str]:

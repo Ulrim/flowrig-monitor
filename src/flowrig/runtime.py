@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from flowrig.alarm import AlarmEngine, build_conditions
+from flowrig.cloud import CloudSync
 from flowrig.collector import Collector, Sample, TemperaturePoller
 from flowrig.config import (
     CHANNEL_KEYS,
@@ -27,6 +28,7 @@ from flowrig.config import (
 )
 from flowrig.convert import ChannelState, from_bar, two_point_calibration
 from flowrig.drivers.base import AnalogInputDriver, TemperatureDriver
+from flowrig.network import Network
 from flowrig.recorder import Recorder
 from flowrig.storage import Storage, Test, to_iso
 
@@ -99,6 +101,8 @@ class Runtime:
         self.collector = Collector(self.config, self.ai, self.poller, clock=clock)
         self.recorder = Recorder(self.config, storage, self.collector, clock=clock)
         self.alarms = AlarmEngine(storage, clock=clock)
+        self.cloud = CloudSync(self.config, storage, self.status)
+        self.network = Network()
         self.usb_roots: tuple[Path, ...] = USB_ROOTS
         self._lock = threading.Lock()
         self._recent: deque[Sample] = deque(maxlen=RECENT_SAMPLES)
@@ -114,8 +118,10 @@ class Runtime:
         self.poller.poll_once()  # 첫 주기부터 수온이 보이도록 한 번 읽고 시작한다
         self.poller.start()
         self.collector.start()
+        self.cloud.start()
 
     def stop(self) -> None:
+        self.cloud.stop()
         self.collector.stop()
         self.poller.stop()
         self.ai.close()
@@ -269,6 +275,7 @@ class Runtime:
             if field not in RESTART_FIELDS:
                 setattr(self.config, field, getattr(fresh, field))
         self.storage.add_event("config", reason)
+        self.cloud.poke()
         return restart
 
     def _recent_within(self, seconds: float) -> list[Sample]:

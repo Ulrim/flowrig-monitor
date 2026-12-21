@@ -55,6 +55,14 @@ server:
   port: 8080
   lan_access: false     # true 이면 내부망의 다른 기기에서도 화면을 볼 수 있다
 
+cloud:                  # 외부 저장소(Supabase)로 올리기. 화면의 설정 > 외부 저장에서 켜고 끈다
+  enabled: false
+  url: ""               # https://xxxx.supabase.co
+  key: ""               # 공개용 키(publishable key)
+  device_name: 수류 시험장치
+  push_interval_s: 5    # 올리는 간격(초)
+  viewer_url: ""        # 외부에서 보는 웹 화면 주소(안내용)
+
 sim:                    # 모의 모드 오류 재현 스위치 (mode: sim 일 때만 쓰임)
   wire_break: []        # 단선으로 만들 채널. 예: [PT1]
   over_range: []        # 범위 초과로 만들 채널

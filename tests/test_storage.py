@@ -59,7 +59,7 @@ def test_schema_and_pragmas(store):
     db = sqlite3.connect(store.path)
     assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"tests", "samples", "alarms", "events"}
+    assert tables == {"tests", "samples", "alarms", "events", "kv"}
     cols = [r[1] for r in db.execute("PRAGMA table_info(samples)")]
     assert cols == [
         "ts", "test_id", "p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "total_l",

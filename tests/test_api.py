@@ -307,6 +307,9 @@ def test_docs_list_every_path(app):
         "/api/calibration/current": {"post"},
         "/api/diagnostics": {"get"},
         "/api/system/network": {"get"},
+        "/api/network": {"get"},
+        "/api/network/wifi": {"get", "post"},
+        "/api/cloud": {"get"},
         "/api/system/restart": {"post"},
     }
     for path, methods in expected.items():
@@ -339,3 +342,28 @@ def test_restart_is_refused_during_test_and_calls_hook(app):
     app.post(f"/api/tests/{test_id}/stop")
     assert app.post("/api/system/restart").json() == {"restarting": True}
     assert calls == [1]
+
+
+def test_cloud_status_is_off_by_default(app):
+    status = app.get("/api/cloud").json()
+    assert status["state"] == "off" and status["code"] is None
+
+
+def test_wifi_connect_only_from_the_device_itself(cfg, tmp_path):
+    from flowrig.network import Network
+
+    calls = []
+    storage = Storage(cfg.db_path)
+    rt = Runtime(cfg, tmp_path / "config.yaml", storage, env={})
+    rt.network = Network(lambda args, timeout: (calls.append(args), (0, ""))[1], available=True)
+    body = {"ssid": "Factory", "password": "password1"}
+    with TestClient(create_app(rt)) as remote:  # 다른 기기에서 온 요청
+        assert remote.post("/api/network/wifi", json=body).status_code == 403
+        assert calls == []
+        assert remote.get("/api/network").json()["available"] is True
+    rt2 = Runtime(cfg, tmp_path / "config.yaml", storage, env={})
+    rt2.network = rt.network
+    with TestClient(create_app(rt2), client=("127.0.0.1", 50000)) as local:
+        assert local.post("/api/network/wifi", json=body).status_code == 200
+    assert ["device", "wifi", "connect", "Factory", "password", "password1"] in calls
+    storage.close()

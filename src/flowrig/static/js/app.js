@@ -564,7 +564,7 @@
   }
 
   // ---------- 설정 ----------
-  const PANES = [["channels", "채널·단위"], ["alarms", "경보 기준"], ["current", "전류 보정"], ["zero", "영점 맞춤"], ["comm", "통신 점검"], ["temp", "수온 센서"], ["net", "다른 기기 접속"]];
+  const PANES = [["channels", "채널·단위"], ["alarms", "경보 기준"], ["current", "전류 보정"], ["zero", "영점 맞춤"], ["comm", "통신 점검"], ["temp", "수온 센서"], ["wifi", "망 연결"], ["cloud", "외부 저장"], ["net", "다른 기기 접속"]];
   let paneTimer = null;
   const CH_KEYS = ["PT1", "PT2", "FT1", "CT1"];
   const UNIT_TEXT = { "kgf/cm2": "kgf/cm²", "uS/cm": "µS/cm" };
@@ -608,7 +608,7 @@
       try { await loadConfig(); } catch (e) { pane.append(h("div", { class: "muted" }, "설정을 불러오지 못했습니다")); return; }
     }
     if (state.page !== "settings") return;
-    ({ channels: paneChannels, alarms: paneAlarms, current: paneCurrent, zero: paneZero, comm: paneComm, temp: paneTemp, net: paneNet })[st.pane](pane);
+    ({ channels: paneChannels, alarms: paneAlarms, current: paneCurrent, zero: paneZero, comm: paneComm, temp: paneTemp, net: paneNet, wifi: paneWifi, cloud: paneCloud })[st.pane](pane);
   }
 
   const reloadButton = () => h("button", { class: "btn", onclick: async () => { state.settings.draft = null; await buildSettings(); toast("저장된 설정으로 되돌렸습니다"); } }, "되돌리기");
@@ -772,6 +772,104 @@
     };
     tick();
     paneTimer = setInterval(tick, 1000);
+  }
+
+  // 망 연결: 이더넷은 선을 꽂으면 자동, 와이파이는 골라서 비밀번호를 넣는다
+  function paneWifi(pane) {
+    const devBox = h("div", { class: "steps" });
+    const list = h("div", { class: "wifilist" });
+    const info = h("div", { class: "note" });
+    const scanBtn = h("button", { class: "btn" }, "와이파이 찾기");
+    const alive = () => state.page === "settings" && state.settings.pane === "wifi";
+    const drawStatus = (st) => {
+      if (!st.available) { devBox.replaceChildren(h("div", { class: "muted" }, "이 기기에서는 망 설정을 지원하지 않습니다. 라즈베리파이 본체에서 쓸 수 있습니다.")); scanBtn.disabled = true; return; }
+      devBox.replaceChildren(...(st.devices.length ? st.devices : [{ type_text: "망 장치", connected: false, addresses: [] }]).map((d) => h("div", { class: "step" + (d.connected ? " done" : "") },
+        h("div", { class: "no" }, d.connected ? "✓" : "–"),
+        h("div", { class: "txt" }, d.type_text + (d.connected && d.type === "wifi" && d.name ? ` (${d.name})` : "")),
+        h("div", { class: d.connected ? "" : "muted" }, d.connected ? (d.addresses[0] || "주소 받는 중") : d.type === "ethernet" ? "선이 꽂혀 있지 않음" : "연결 안 됨"))));
+    };
+    const loadStatus = async () => { try { const st = await api.get("/api/network"); if (alive()) drawStatus(st); } catch (e) { /* 다음 주기에 다시 */ } };
+    const connect = async (n) => {
+      let password = null;
+      if (n.secured) {
+        password = await Keyboard.textInput({ label: `${n.ssid} 비밀번호`, value: "", maxLength: 63, lang: "en" });
+        if (password === null || password === undefined) return;
+        if (password.length < 8) { toast("비밀번호는 8자 이상입니다", true); return; }
+      } else if (!(await Keyboard.confirmDialog({ message: `${n.ssid}에 연결할까요?`, sub: "비밀번호가 없는 와이파이입니다.", ok: "연결" }))) return;
+      info.textContent = `${n.ssid}에 연결하는 중… (최대 45초)`;
+      try {
+        drawStatus(await api.post("/api/network/wifi", { ssid: n.ssid, password }));
+        toast(`${n.ssid}에 연결했습니다`);
+        info.textContent = "";
+        scan();
+      } catch (e) { info.textContent = ""; fail(e); }
+    };
+    const scan = async () => {
+      scanBtn.disabled = true;
+      info.textContent = "주변 와이파이를 찾는 중…";
+      try {
+        const found = await api.get("/api/network/wifi");
+        if (!alive()) return;
+        list.replaceChildren(...found.slice(0, 5).map((n) => h("button", { class: "wifi" + (n.in_use ? " on" : ""), onclick: () => connect(n) },
+          h("span", { class: "ssid" }, n.ssid), n.in_use ? h("span", { class: "badge ok" }, "연결됨") : "", h("span", { class: "muted" }, n.secured ? "비밀번호" : "열림"), h("span", { class: "num muted" }, `${n.signal}%`))));
+        info.textContent = found.length ? "연결할 와이파이를 누르세요. 세기가 센 것부터 5개까지 보입니다." : "와이파이를 찾지 못했습니다.";
+      } catch (e) { info.textContent = e.message; }
+      scanBtn.disabled = false;
+    };
+    scanBtn.onclick = scan;
+    pane.append(
+      h("div", { class: "title" }, "망 연결"),
+      h("div", { class: "note" }, "이더넷은 랜선을 꽂으면 자동으로 연결됩니다. 와이파이는 아래에서 골라 연결합니다. 한 번 연결하면 전원을 껐다 켜도 다시 연결됩니다."),
+      devBox, list, h("div", { class: "foot" }, info, scanBtn));
+    loadStatus();
+    paneTimer = setInterval(loadStatus, 3000);
+  }
+
+  // 외부 저장: 인터넷 너머 DB로 올리기와 연결 코드
+  async function paneCloud(pane) {
+    const STATE = { off: ["꺼짐", ""], unconfigured: ["주소·키가 설정되지 않음", "bad"], connecting: ["연결 중", ""], ok: ["올리는 중 (정상)", "ok"], error: ["올리지 못함", "bad"] };
+    const badge = h("span", { class: "badge" });
+    const code = h("div", { class: "bigcode" }, "----");
+    const codeNote = h("div", { class: "note" });
+    const detail = h("div", { class: "note" });
+    const seg = h("div", { class: "seg" });
+    const alive = () => state.page === "settings" && state.settings.pane === "cloud";
+    const setEnabled = async (on) => {
+      const ok = await Keyboard.confirmDialog({
+        message: on ? "외부 저장을 켤까요?" : "외부 저장을 끌까요?",
+        sub: on ? "시험 기록과 측정값을 인터넷 너머의 저장소에도 올립니다.\n인터넷이 끊기면 모아 두었다가 다시 올립니다." : "장치 안에는 계속 저장됩니다. 이미 올린 자료는 지워지지 않습니다.",
+        ok: on ? "켜기" : "끄기",
+      });
+      if (!ok) return;
+      try { const cfg = await api.get("/api/config"); cfg.cloud.enabled = on; await api.put("/api/config", cfg); state.settings.draft = null; tick(); } catch (e) { fail(e); }
+    };
+    const tick = async () => {
+      let c;
+      try { c = await api.get("/api/cloud"); } catch (e) { return; }
+      if (!alive()) return;
+      const [text, cls] = STATE[c.state];
+      badge.textContent = text;
+      badge.className = "badge " + cls;
+      seg.replaceChildren(h("button", { class: c.enabled ? "" : "on", onclick: () => c.enabled && setEnabled(false) }, "끔"), h("button", { class: c.enabled ? "on" : "", onclick: () => c.enabled || setEnabled(true) }, "켬"));
+      code.textContent = c.code || "----";
+      codeNote.textContent = c.code
+        ? `외부에서 볼 때 웹 화면에 이 코드를 넣습니다.${c.viewer_url ? " 주소: " + c.viewer_url : ""}`
+        : c.state === "unconfigured" ? "설정 파일의 cloud.url과 cloud.key를 넣어야 합니다 (관리자)." : "외부 저장소에 처음 연결되면 코드가 나옵니다.";
+      const parts = [];
+      if (c.last_ok_at) parts.push(`마지막으로 올린 시각 ${c.last_ok_at.slice(11, 19)}`);
+      if (c.pending_samples !== null && c.pending_samples !== undefined) parts.push(`아직 못 올린 측정값 ${c.pending_samples}건`);
+      if (c.last_error) parts.push(c.last_error);
+      detail.textContent = parts.join(" · ");
+    };
+    pane.append(
+      h("div", { class: "title" }, "외부 저장"),
+      h("div", { class: "note" }, "시험 기록·시험 중 측정값·경보를 인터넷 너머의 저장소에도 올립니다. 장치 안의 저장은 그대로이고, 인터넷이 끊겨도 시험은 계속 기록됩니다."),
+      h("div", { class: "setrow" }, h("span", {}, "외부 저장"), seg),
+      h("div", { class: "setrow" }, h("span", {}, "지금 상태"), badge),
+      h("div", { class: "label" }, "연결 코드"), code, codeNote,
+      h("div", { class: "foot" }, detail, h("span")));
+    await tick();
+    if (alive()) paneTimer = setInterval(tick, 2000);
   }
 
   async function paneNet(pane) {

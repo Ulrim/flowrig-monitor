@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>수류 시험장치 모니터링</title>
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="viewer.css">
+</head>
+<body>
+<section id="enter" hidden>
+  <h1>수류 시험장치 모니터링</h1>
+  <p class="muted">장치 화면의 <b>설정 &gt; 외부 저장</b>에 나오는 연결 코드를 넣으세요.</p>
+  <form id="code-form">
+    <input id="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="ABCD-2345" aria-label="연결 코드">
+    <button type="submit">보기</button>
+  </form>
+  <p id="enter-error" class="error" hidden></p>
+</section>
+<section id="main" hidden>
+  <header>
+    <div>
+      <div id="dev-name" class="title"></div>
+      <div class="muted"><span id="online" class="badge"></span> <span id="seen"></span></div>
+    </div>
+    <button id="change" class="ghost">코드 바꾸기</button>
+  </header>
+  <div id="alarms" hidden></div>
+  <div id="running" class="panel" hidden></div>
+  <div id="cards" class="cards"></div>
+  <h2>시험 기록</h2>
+  <div id="tests" class="panel list"></div>
+  <div id="detail" class="panel" hidden>
+    <div class="dhead"><div id="d-title" class="title"></div><button id="d-close" class="ghost">닫기</button></div>
+    <div id="d-sub" class="muted"></div>
+    <div id="d-kinds" class="seg"></div>
+    <div id="d-chart"></div>
+    <div id="d-note" class="muted"></div>
+    <table id="d-summary"></table>
+  </div>
+  <p class="muted foot">읽기 전용 화면입니다. 값은 장치가 올린 것을 5초마다 다시 읽습니다.</p>
+</section>
+<script src="vendor/uPlot.iife.min.js"></script>
+<script src="config.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

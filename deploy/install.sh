@@ -54,6 +54,7 @@ if [ ! -f "$ETC/config.yaml" ]; then
     sed -e 's|^mode: sim .*|mode: real            # real \| sim|' \
         -e "s|^data_dir: .*|data_dir: $DATA|" \
         -e 's|lan_access: false|lan_access: true |' \
+        -e '/^cloud:/,/^$/s|enabled: false|enabled: true|' \
         "$APP/config/config.example.yaml" > "$ETC/config.yaml"
     echo "   새 설정 파일을 만들었습니다: $ETC/config.yaml"
     # RS485 컨버터가 하나만 꽂혀 있으면 포트를 자동으로 적는다
@@ -71,6 +72,14 @@ fi
 # 화면에서 설정을 저장하므로 서비스 사용자가 쓸 수 있어야 한다
 chown -R "$RUN_USER:$RUN_USER" "$ETC" "$DATA"
 usermod -aG dialout "$RUN_USER"
+# 화면(설정 > 망 연결)에서 와이파이를 바꿀 수 있게 서비스 사용자에게 NetworkManager 권한을 준다
+cat > /etc/polkit-1/rules.d/50-flowrig-network.rules <<POLKIT
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.user == "$RUN_USER") {
+        return polkit.Result.YES;
+    }
+});
+POLKIT
 
 echo "== 5/7 라즈베리파이 설정 (1-Wire, 자동 로그인, 화면 꺼짐 방지)"
 if command -v raspi-config >/dev/null; then

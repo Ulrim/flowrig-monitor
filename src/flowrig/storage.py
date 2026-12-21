@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS alarms (
   value REAL, threshold REAL,
   raised_at TEXT NOT NULL, cleared_at TEXT
 );
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY,
   ts TEXT NOT NULL, kind TEXT NOT NULL, detail TEXT
@@ -432,6 +435,48 @@ class Storage:
         return path
 
     # --- 경보 -----------------------------------------------------------------
+
+    # --- 외부 저장용 ------------------------------------------------------------
+
+    def kv_get(self, key: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def kv_set(self, key: str, value: str) -> None:
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+    def test_samples_after(self, rowid: int, limit: int) -> list[dict[str, Any]]:
+        """rowid보다 뒤에 저장된 시험 중 측정값(오래된 것부터)."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT rowid, * FROM samples WHERE rowid > ? AND test_id IS NOT NULL "
+                "ORDER BY rowid LIMIT ?",
+                (rowid, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def count_test_samples_after(self, rowid: int) -> int:
+        with self._lock:
+            return self._db.execute(
+                "SELECT COUNT(*) FROM samples WHERE rowid > ? AND test_id IS NOT NULL", (rowid,)
+            ).fetchone()[0]
+
+    def cloud_tests(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM tests ORDER BY id").fetchall()
+        out = []
+        for r in rows:
+            item = dict(r)
+            raw = item.pop("summary_json")
+            item["summary"] = json.loads(raw) if raw else None
+            out.append(item)
+        return out
 
     def raise_alarm(
         self,
