@@ -1,1 +1,40 @@
-<!doctype html><meta charset="utf-8"><title>flowrig</title>
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280, height=720, initial-scale=1, user-scalable=no">
+<title>수류 시험장치 모니터링</title>
+<link rel="stylesheet" href="vendor/uPlot.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="topbar">
+  <nav id="tabs">
+    <button class="tab active" data-page="monitor">모니터링</button>
+    <button class="tab" data-page="test">시험</button>
+    <button class="tab" data-page="history">기록</button>
+    <button class="tab" data-page="settings">설정</button>
+  </nav>
+  <div id="topinfo">
+    <span id="sim-badge" class="pill pill-sim" hidden>모의 모드</span>
+    <span id="test-pill" class="pill pill-test" hidden></span>
+    <span id="alarm-pill" class="pill pill-alarm" hidden></span>
+    <span id="comm" class="comm"><i class="dot"></i><span id="comm-text">연결 중</span></span>
+    <span id="clock">--:--:--</span>
+  </div>
+</header>
+<div id="alarm-band" hidden></div>
+<main>
+  <section id="page-monitor" class="page active"></section>
+  <section id="page-test" class="page"></section>
+  <section id="page-history" class="page"></section>
+  <section id="page-settings" class="page"></section>
+</main>
+<div id="overlay" hidden></div>
+<div id="toast" hidden></div>
+<script src="vendor/uPlot.iife.min.js"></script>
+<script src="js/hangul.js"></script>
+<script src="js/keyboard.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
