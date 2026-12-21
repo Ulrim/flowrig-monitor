@@ -1,0 +1,56 @@
+# 수류 시험장치 모니터링 설정 예시
+# 개발 중에는 이 파일을 config/config.yaml 로 복사해 쓴다.
+# 실제 장치에서는 /etc/flowrig/config.yaml 에 두고 mode 를 real 로 바꾼다.
+
+mode: sim             # real | sim
+sample_interval_s: 1.0
+
+serial:
+  port: /dev/serial/by-id/usb-XXXX
+  baudrate: 9600
+  parity: N
+  stopbits: 1
+  timeout_s: 0.3
+
+modbus_ai:            # JK-420MA-C01-CH1
+  function: 4         # 입력 레지스터 읽기
+  register: 0
+  count: 1
+  raw_offset: 30000   # mA = (raw − raw_offset) / raw_per_mA
+  raw_per_mA: 249
+  reads_per_sample: 5 # 주기마다 읽어 평균하는 횟수
+
+channels:
+  PT1: {name: 전단 압력, unit_id: 1, min: 0, max: 10, unit: kgf/cm2,
+        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+  PT2: {name: 후단 압력, unit_id: 2, min: 0, max: 10, unit: kgf/cm2,
+        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+  FT1: {name: 유량, unit_id: 3, min: 0, max: 25, unit: L/min,
+        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+  CT1: {name: 전도도, unit_id: 4, min: 0, max: 1000, unit: uS/cm,
+        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+
+temperature:
+  TT1: {name: 수온(필터 입구), w1_id: "28-000000000001", offset: 0.0}
+  TT2: {name: 수온(저수조), w1_id: "28-000000000002", offset: 0.0}
+
+display:
+  pressure_unit: bar   # bar | kgf/cm2 | kPa
+
+alarms:
+  temp_high_c: 40.0
+  flow_low_lpm: 1.0     # 시험 중에만 판정
+  dp_high_bar: 1.0
+  p_in_high_bar: 5.0
+  wire_break_mA: 3.6
+  over_range_mA: 21.0
+  module_timeout_s: 5
+  temp_timeout_s: 10
+
+retention:
+  idle_days: 30         # 시험 중이 아닌 데이터 보관 기간
+
+sim:                    # 모의 모드 오류 재현 스위치 (mode: sim 일 때만 쓰임)
+  wire_break: []        # 단선으로 만들 채널. 예: [PT1]
+  no_response: []       # 무응답으로 만들 채널. 예: [FT1]
+  temp_spike: false     # true 이면 수온이 빠르게 오른다

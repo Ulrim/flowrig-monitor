@@ -1,0 +1,126 @@
+# flowrig — 수류 시험장치 모니터링
+
+샤워필터 시험용 순환 수류 시험장치의 모니터링 프로그램이다. 라즈베리파이 5에서 실행되며
+센서 값을 1초마다 읽어 저장하고 7인치 터치 화면에 보여 준다. 읽기 전용이며 펌프·밸브는 제어하지 않는다.
+
+개발 사양은 `모니터링_프로그램_개발_요청서_Claude_Code용.md`에 있다.
+
+## 진행 상황
+
+| 단계 | 내용 | 상태 |
+|---|---|---|
+| 0 | 프로젝트 골격, 설정 읽기·검증, 모의 드라이버, README | 완료 |
+| 1 | 드라이버(modbus_ai·w1_temp), 환산·보정, 수집 루프 | 예정 |
+| 2 | 저장부, 시험 관리, CSV | 예정 |
+| 3 | API·WebSocket | 예정 |
+| 4 | 화면 4종 | 예정 |
+| 5 | 경보, 오류 처리, 중단된 시험 복구 | 예정 |
+| 6 | 설치 스크립트, 자동 실행 | 예정 |
+| 7~8 | 실제 장치 연결, 연속 시험 | 예정 |
+
+## 개발 실행 방법
+
+Python 3.11 이상이 필요하다. Windows·macOS·Linux 어디서나 모의 모드로 실행된다.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+cp config/config.example.yaml config/config.yaml
+```
+
+검사와 시험:
+
+```bash
+ruff check .
+ruff format --check .
+pytest
+```
+
+## 모의 모드 실행
+
+`config/config.yaml`의 `mode`가 `sim`이면 실제 장치 없이 동작한다(예시 파일의 기본값).
+
+```bash
+python -m flowrig --verbose
+```
+
+| 인자 | 내용 |
+|---|---|
+| `--config 경로` | 설정 파일을 직접 지정 |
+| `--verbose` | 매 주기 값을 출력. 없으면 10초마다 한 줄 |
+| `--duration 초` | 지정한 시간만 실행하고 종료 |
+
+출력 예 (원시값과 환산 전류, 수온):
+
+```
+PT1=32012(8.08mA) PT2=31929(7.75mA) FT1=32263(9.09mA) CT1=31992(8.00mA) TT1=22.00℃ TT2=22.39℃
+```
+
+모의 드라이버는 유량 8 L/min 근처, 전단 압력 2.5 bar, 차압이 서서히 증가(필터 막힘),
+수온이 서서히 상승하는 값을 만든다. 물리량을 JK 모듈의 원시값으로 되돌려 내보내므로
+환산·보정·단선 판정이 실제 장치와 같은 경로를 탄다.
+
+### 오류 재현 스위치
+
+설정 파일의 `sim:` 항목이나 환경 변수로 켠다. 환경 변수가 설정 파일보다 우선한다.
+
+| 설정 | 환경 변수 | 내용 |
+|---|---|---|
+| `sim.wire_break: [PT1]` | `FLOWRIG_SIM_WIRE_BREAK=PT1` | 해당 채널 전류를 0 mA로(단선). 쉼표로 여러 채널 |
+| `sim.no_response: [FT1]` | `FLOWRIG_SIM_NO_RESPONSE=FT1` | 해당 채널 모듈이 응답하지 않음 |
+| `sim.temp_spike: true` | `FLOWRIG_SIM_TEMP_SPIKE=1` | 수온이 초당 0.5 ℃씩 최대 30 ℃ 더 오름 |
+
+```bash
+FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbose
+```
+
+## 설치 방법
+
+라즈베리파이 설치 스크립트(`deploy/install.sh`)는 6단계에서 추가한다.
+
+## 설정 항목
+
+설정 파일은 다음 순서로 찾는다: `--config` 인자 → 환경 변수 `FLOWRIG_CONFIG` →
+`./config/config.yaml` → `/etc/flowrig/config.yaml`.
+
+값이 잘못되었거나 모르는 항목(오타)이 있으면 어느 항목이 왜 틀렸는지 알려 주고 실행하지 않는다.
+
+| 항목 | 기본값 | 설명 |
+|---|---|---|
+| `mode` | `real` | `real`은 실제 장치, `sim`은 모의 모드 |
+| `sample_interval_s` | 1.0 | 수집 주기(초) |
+| `serial.port` | | USB-RS485 컨버터 경로. `/dev/serial/by-id/...` 고정 경로를 쓴다 |
+| `serial.baudrate` / `parity` / `stopbits` | 9600 / N / 1 | 통신 조건 |
+| `serial.timeout_s` | 0.3 | 모듈 응답 대기 시간(초) |
+| `modbus_ai.function` / `register` / `count` | 4 / 0 / 1 | JK-420MA-C01-CH1 전류 읽기 요청 |
+| `modbus_ai.raw_offset` / `raw_per_mA` | 30000 / 249 | `mA = (raw − raw_offset) / raw_per_mA` |
+| `modbus_ai.reads_per_sample` | 5 | 주기마다 읽어 평균하는 횟수 |
+| `channels.<태그>.name` | | 화면에 보이는 이름 |
+| `channels.<태그>.unit_id` | | Modbus 국번(1~247, 채널끼리 겹치면 안 됨) |
+| `channels.<태그>.min` / `max` / `unit` | | 4 mA와 20 mA에 해당하는 값과 단위 |
+| `channels.<태그>.cal_gain` / `cal_offset_mA` | 1.0 / 0.0 | 전류 보정: `mA × cal_gain + cal_offset_mA` |
+| `channels.<태그>.zero` | 0.0 | 영점 보정값(물리량에 더함) |
+| `temperature.<태그>.w1_id` | | DS18B20 고유번호(`28-...`) |
+| `temperature.<태그>.offset` | 0.0 | 수온 보정값(℃) |
+| `display.pressure_unit` | `bar` | 압력 표시 단위: `bar`, `kgf/cm2`, `kPa` |
+| `alarms.temp_high_c` | 40.0 | 수온 높음 경보 기준(℃) |
+| `alarms.flow_low_lpm` | 1.0 | 유량 낮음 경보 기준(L/min), 시험 중에만 판정 |
+| `alarms.dp_high_bar` | 1.0 | 차압 높음 경보 기준(bar) |
+| `alarms.p_in_high_bar` | 5.0 | 전단 압력 높음 경보 기준(bar) |
+| `alarms.wire_break_mA` / `over_range_mA` | 3.6 / 21.0 | 단선·범위 초과 판정 전류 |
+| `alarms.module_timeout_s` / `temp_timeout_s` | 5 / 10 | 모듈·수온 센서 무응답 경보까지의 시간(초) |
+| `retention.idle_days` | 30 | 시험 중이 아닌 데이터 보관 기간(일) |
+| `sim.*` | | 모의 모드 오류 재현 스위치(위 표) |
+
+## 폴더 구조
+
+```
+config/config.example.yaml   설정 예시
+src/flowrig/
+  main.py                    진입점
+  config.py                  설정 읽기·검증·저장
+  drivers/base.py            드라이버 공통 형식
+  drivers/simulator.py       모의 드라이버
+tests/                       자동 시험
+```

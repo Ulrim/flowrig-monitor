@@ -1,0 +1,263 @@
+"""설정 읽기·검증·저장."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+ENV_CONFIG = "FLOWRIG_CONFIG"
+ENV_SIM_WIRE_BREAK = "FLOWRIG_SIM_WIRE_BREAK"
+ENV_SIM_NO_RESPONSE = "FLOWRIG_SIM_NO_RESPONSE"
+ENV_SIM_TEMP_SPIKE = "FLOWRIG_SIM_TEMP_SPIKE"
+
+DEFAULT_PATHS = (Path("config/config.yaml"), Path("/etc/flowrig/config.yaml"))
+
+
+class ConfigError(Exception):
+    """설정 파일을 찾지 못했거나 내용이 올바르지 않을 때."""
+
+
+class _Model(BaseModel):
+    # 오타 난 항목을 조용히 무시하지 않도록 모르는 항목은 거부한다
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class SerialConfig(_Model):
+    port: str = "/dev/serial/by-id/usb-XXXX"
+    baudrate: int = Field(9600, gt=0)
+    parity: Literal["N", "E", "O"] = "N"
+    stopbits: Literal[1, 2] = 1
+    timeout_s: float = Field(0.3, gt=0)
+
+
+class ModbusAiConfig(_Model):
+    function: Literal[3, 4] = 4
+    # YAML에서는 register. BaseModel에 같은 이름의 속성이 있어 코드에서는 register_address로 쓴다
+    register_address: int = Field(0, ge=0, le=0xFFFF, alias="register")
+    count: int = Field(1, ge=1, le=4)
+    raw_offset: float = 30000
+    raw_per_mA: float = Field(249, gt=0)
+    reads_per_sample: int = Field(5, ge=1, le=20)
+
+
+class ChannelConfig(_Model):
+    name: str
+    unit_id: int = Field(ge=1, le=247)
+    min: float
+    max: float
+    unit: str
+    cal_gain: float = Field(1.0, gt=0)
+    cal_offset_mA: float = 0.0
+    zero: float = 0.0
+
+    @model_validator(mode="after")
+    def _check_range(self) -> ChannelConfig:
+        if self.max <= self.min:
+            raise ValueError("max는 min보다 커야 합니다")
+        return self
+
+
+class TemperatureConfig(_Model):
+    name: str
+    w1_id: str
+    offset: float = 0.0
+
+
+class DisplayConfig(_Model):
+    pressure_unit: Literal["bar", "kgf/cm2", "kPa"] = "bar"
+
+
+class AlarmConfig(_Model):
+    temp_high_c: float = 40.0
+    flow_low_lpm: float = Field(1.0, ge=0)
+    dp_high_bar: float = Field(1.0, gt=0)
+    p_in_high_bar: float = Field(5.0, gt=0)
+    wire_break_mA: float = 3.6
+    over_range_mA: float = 21.0
+    module_timeout_s: float = Field(5, gt=0)
+    temp_timeout_s: float = Field(10, gt=0)
+
+    @model_validator(mode="after")
+    def _check_current_limits(self) -> AlarmConfig:
+        if self.over_range_mA <= self.wire_break_mA:
+            raise ValueError("over_range_mA는 wire_break_mA보다 커야 합니다")
+        return self
+
+
+class RetentionConfig(_Model):
+    idle_days: int = Field(30, ge=1)
+
+
+class SimConfig(_Model):
+    """모의 모드 오류 재현 스위치."""
+
+    wire_break: list[str] = Field(default_factory=list)
+    no_response: list[str] = Field(default_factory=list)
+    temp_spike: bool = False
+
+
+class Config(_Model):
+    mode: Literal["real", "sim"] = "real"
+    sample_interval_s: float = Field(1.0, gt=0)
+    serial: SerialConfig = Field(default_factory=SerialConfig)
+    modbus_ai: ModbusAiConfig = Field(default_factory=ModbusAiConfig)
+    channels: dict[str, ChannelConfig]
+    temperature: dict[str, TemperatureConfig]
+    display: DisplayConfig = Field(default_factory=DisplayConfig)
+    alarms: AlarmConfig = Field(default_factory=AlarmConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    sim: SimConfig = Field(default_factory=SimConfig)
+
+    @model_validator(mode="after")
+    def _check_cross_references(self) -> Config:
+        seen: dict[int, str] = {}
+        for key, ch in self.channels.items():
+            if ch.unit_id in seen:
+                raise ValueError(
+                    f"채널 {seen[ch.unit_id]}와 {key}의 국번(unit_id)이 {ch.unit_id}로 같습니다"
+                )
+            seen[ch.unit_id] = key
+        ids = [t.w1_id for t in self.temperature.values()]
+        if len(ids) != len(set(ids)):
+            raise ValueError("수온 센서 고유번호(w1_id)가 겹칩니다")
+        for field in ("wire_break", "no_response"):
+            for key in getattr(self.sim, field):
+                if key not in self.channels:
+                    raise ValueError(f"sim.{field}의 '{key}'는 channels에 없는 채널입니다")
+        return self
+
+
+_KOREAN_MESSAGES = {
+    "missing": "필수 항목이 없습니다",
+    "extra_forbidden": "알 수 없는 항목입니다 (오타인지 확인하세요)",
+    "float_parsing": "숫자여야 합니다",
+    "float_type": "숫자여야 합니다",
+    "int_parsing": "정수여야 합니다",
+    "int_type": "정수여야 합니다",
+    "int_from_float": "정수여야 합니다",
+    "bool_parsing": "true 또는 false여야 합니다",
+    "bool_type": "true 또는 false여야 합니다",
+    "string_type": "문자열이어야 합니다",
+    "dict_type": "하위 항목을 가진 묶음이어야 합니다",
+    "model_type": "하위 항목을 가진 묶음이어야 합니다",
+    "list_type": "목록이어야 합니다",
+}
+_KOREAN_LIMITS = {
+    "greater_than": ("gt", "{}보다 커야 합니다"),
+    "greater_than_equal": ("ge", "{} 이상이어야 합니다"),
+    "less_than": ("lt", "{}보다 작아야 합니다"),
+    "less_than_equal": ("le", "{} 이하여야 합니다"),
+}
+
+
+def _describe(err: Mapping) -> str:
+    kind = err["type"]
+    ctx = err.get("ctx") or {}
+    if kind in _KOREAN_MESSAGES:
+        return _KOREAN_MESSAGES[kind]
+    if kind in _KOREAN_LIMITS:
+        key, text = _KOREAN_LIMITS[kind]
+        return text.format(ctx.get(key))
+    if kind == "literal_error":
+        return f"{ctx.get('expected')} 중 하나여야 합니다"
+    if kind == "value_error" and "error" in ctx:
+        return str(ctx["error"])
+    return err["msg"]
+
+
+def format_validation_error(exc: ValidationError) -> list[str]:
+    """검증 오류를 '항목: 사유' 형태의 한국어 문장 목록으로 바꾼다."""
+    lines = []
+    for err in exc.errors():
+        loc = ".".join(str(p) for p in err["loc"]) or "(전체)"
+        lines.append(f"{loc}: {_describe(err)}")
+    return lines
+
+
+def parse_config(data: object) -> Config:
+    """딕셔너리를 검증해 Config로 만든다. 실패하면 ConfigError."""
+    if not isinstance(data, dict):
+        raise ConfigError("설정 파일의 최상위는 '항목: 값' 형태여야 합니다")
+    try:
+        return Config.model_validate(data)
+    except ValidationError as exc:
+        reasons = "\n".join(f"  - {line}" for line in format_validation_error(exc))
+        raise ConfigError(f"설정이 올바르지 않습니다:\n{reasons}") from exc
+
+
+def find_config_path(explicit: str | os.PathLike | None = None) -> Path:
+    """설정 파일 위치를 정한다: 인자 → 환경 변수 → ./config → /etc/flowrig."""
+    chosen = explicit or os.environ.get(ENV_CONFIG)
+    if chosen:
+        path = Path(chosen)
+        if not path.is_file():
+            raise ConfigError(f"설정 파일이 없습니다: {path}")
+        return path
+    for path in DEFAULT_PATHS:
+        if path.is_file():
+            return path
+    searched = ", ".join(str(p) for p in DEFAULT_PATHS)
+    raise ConfigError(
+        f"설정 파일을 찾지 못했습니다 (찾은 위치: {searched}).\n"
+        "config/config.example.yaml을 config/config.yaml로 복사한 뒤 다시 실행하세요."
+    )
+
+
+def load_config(path: str | os.PathLike) -> Config:
+    path = Path(path)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigError(f"설정 파일을 읽지 못했습니다: {path} ({exc})") from exc
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"설정 파일의 YAML 형식이 잘못되었습니다: {path}\n{exc}") from exc
+    try:
+        return parse_config(data)
+    except ConfigError as exc:
+        raise ConfigError(f"{path}: {exc}") from exc
+
+
+def save_config(config: Config, path: str | os.PathLike) -> None:
+    """설정을 저장한다. 임시 파일에 쓴 뒤 바꿔치기해 도중에 꺼져도 깨지지 않게 한다."""
+    path = Path(path)
+    text = yaml.safe_dump(
+        config.model_dump(mode="json", by_alias=True), allow_unicode=True, sort_keys=False
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _split(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def apply_sim_env(config: Config, env: Mapping[str, str] | None = None) -> Config:
+    """환경 변수로 준 오류 재현 스위치를 설정에 덮어쓴 새 Config를 돌려준다."""
+    env = os.environ if env is None else env
+    sim = config.sim.model_dump()
+    if ENV_SIM_WIRE_BREAK in env:
+        sim["wire_break"] = _split(env[ENV_SIM_WIRE_BREAK])
+    if ENV_SIM_NO_RESPONSE in env:
+        sim["no_response"] = _split(env[ENV_SIM_NO_RESPONSE])
+    if ENV_SIM_TEMP_SPIKE in env:
+        sim["temp_spike"] = env[ENV_SIM_TEMP_SPIKE].strip().lower() in ("1", "true", "yes", "on")
+    if sim == config.sim.model_dump():
+        return config
+    data = config.model_dump(by_alias=True)
+    data["sim"] = sim
+    return parse_config(data)
