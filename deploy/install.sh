@@ -68,7 +68,7 @@ if [ ! -f "$ETC/config.yaml" ]; then
 else
     echo "   기존 설정을 그대로 둡니다: $ETC/config.yaml"
 fi
-[ -f "$ETC/kiosk.conf" ] || printf 'ROTATE=90\nURL=http://127.0.0.1:8080/\n' > "$ETC/kiosk.conf"
+[ -f "$ETC/kiosk.conf" ] || printf 'ROTATE=auto\nURL=http://127.0.0.1:8080/\n' > "$ETC/kiosk.conf"
 # 화면에서 설정을 저장하므로 서비스 사용자가 쓸 수 있어야 한다
 chown -R "$RUN_USER:$RUN_USER" "$ETC" "$DATA"
 usermod -aG dialout "$RUN_USER"

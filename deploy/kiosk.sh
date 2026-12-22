@@ -2,7 +2,8 @@
 # 로그인 후 자동 실행: 화면을 가로로 돌리고 Chromium을 전체화면으로 띄운다.
 # 설정은 /etc/flowrig/kiosk.conf 에서 바꾼다.
 
-ROTATE=90                         # 화면 회전: 90 | 270 | normal (거꾸로 보이면 270으로)
+ROTATE=auto                       # 화면 회전: auto | 90 | 270 | 180 | normal
+                                  # auto: 세로형 화면(Touch Display 2)이면 90, 가로형(구형 7인치)이면 그대로
 URL=http://127.0.0.1:8080/
 [ -r /etc/flowrig/kiosk.conf ] && . /etc/flowrig/kiosk.conf
 
@@ -16,6 +17,14 @@ if command -v wlr-randr >/dev/null 2>&1; then
         [ -n "$OUTPUT" ] && break
         sleep 0.5
     done
+    if [ -n "$OUTPUT" ] && [ "$ROTATE" = auto ]; then
+        # 지금 해상도가 세로로 길면 가로로 돌린다
+        MODE=$(wlr-randr 2>/dev/null | awk -v out="$OUTPUT" '
+            $1 == out { on = 1; next } /^[^ ]/ { on = 0 }
+            on && /current/ { print $1; exit }')
+        W=${MODE%x*}; H=${MODE#*x}
+        if [ -n "$MODE" ] && [ "$H" -gt "$W" ] 2>/dev/null; then ROTATE=90; else ROTATE=normal; fi
+    fi
     if [ -n "$OUTPUT" ]; then
         wlr-randr --output "$OUTPUT" --transform "$ROTATE"
     fi
