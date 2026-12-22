@@ -1025,7 +1025,10 @@
   document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => showPage(t.dataset.page)));
   // 1280×720으로 짠 화면을 브라우저 크기에 맞춰 통째로 늘리거나 줄인다 (본체 화면에서는 1배)
   function fitScreen() {
-    const s = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+    // 가로 1280은 그대로 두고, 세로는 화면 비율에 맞춰 720~800 사이에서 늘린다 (800×480 화면이면 768)
+    const height = Math.max(720, Math.min(800, Math.round((1280 * window.innerHeight) / window.innerWidth)));
+    document.body.style.height = height + "px";
+    const s = Math.min(window.innerWidth / 1280, window.innerHeight / height);
     document.body.style.transform = `translate(-50%, -50%) scale(${s})`;
   }
   window.addEventListener("resize", fitScreen);
