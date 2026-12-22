@@ -43,13 +43,17 @@ if [ -z "$BROWSER" ]; then
 fi
 
 # 비정상 종료 뒤의 '복원하시겠습니까' 창이 뜨지 않게 한다
+# 데스크톱이 Wayland(labwc)이면 그에 맞추고, X11이면 기본값으로 띄운다
+PLATFORM=()
+[ -n "${WAYLAND_DISPLAY:-}" ] && PLATFORM=(--ozone-platform=wayland)
+
 PROFILE="$HOME/.config/flowrig-kiosk"
 mkdir -p "$PROFILE"
 
 while true; do
     "$BROWSER" --kiosk "$URL" \
         --user-data-dir="$PROFILE" \
-        --ozone-platform=wayland \
+        "${PLATFORM[@]}" \
         --no-first-run --noerrdialogs --disable-infobars \
         --disable-session-crashed-bubble --hide-crash-restore-bubble \
         --disable-features=Translate,TranslateUI \
