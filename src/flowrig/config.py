@@ -38,7 +38,8 @@ class _Model(BaseModel):
 
 
 class SerialConfig(_Model):
-    port: str = "/dev/serial/by-id/usb-XXXX"
+    # auto: 꽂혀 있는 USB-RS485 컨버터를 스스로 찾는다. 여러 개면 경로를 직접 적는다
+    port: str = "auto"
     baudrate: int = Field(9600, gt=0)
     parity: Literal["N", "E", "O"] = "N"
     stopbits: Literal[1, 2] = 1

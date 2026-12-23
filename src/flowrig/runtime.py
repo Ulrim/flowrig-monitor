@@ -410,7 +410,7 @@ class Runtime:
                 "max_cycle_ms": t.max_cycle_s * 1000,
                 "overruns": t.overruns,
             },
-            "serial_port": self.config.serial.port,
+            "serial_port": getattr(self.ai, "port", None) or self.config.serial.port,
         }
 
 

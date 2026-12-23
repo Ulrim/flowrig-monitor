@@ -12,7 +12,8 @@ from flowrig.config import (
     find_config_path,
     load_config,
 )
-from flowrig.drivers.modbus_ai import ModbusAnalogInput
+from flowrig.drivers.base import DriverError
+from flowrig.drivers.modbus_ai import ModbusAnalogInput, resolve_port
 
 
 def add_serial_arguments(parser: argparse.ArgumentParser) -> None:
@@ -43,9 +44,10 @@ def open_driver(args: argparse.Namespace) -> tuple[ModbusAnalogInput, SerialConf
         serial.baudrate = args.baudrate
     if args.timeout:
         serial.timeout_s = args.timeout
-    if "XXXX" in serial.port:
+    try:
+        serial.port = resolve_port(serial.port)
+    except DriverError as exc:
         raise SystemExit(
-            "통신 포트가 정해지지 않았습니다. --port로 지정하세요.\n"
-            "연결된 컨버터는  ls /dev/serial/by-id/  로 확인합니다."
-        )
+            f"{exc}\n포트를 직접 정하려면 --port /dev/serial/by-id/... 로 지정합니다."
+        ) from exc
     return ModbusAnalogInput(serial, ai), serial, ai

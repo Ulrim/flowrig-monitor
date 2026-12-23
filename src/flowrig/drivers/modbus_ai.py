@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import inspect
 import logging
 from collections.abc import Callable
@@ -14,6 +15,33 @@ from flowrig.config import ModbusAiConfig, SerialConfig
 from flowrig.drivers.base import AnalogInputDriver, DriverError
 
 log = logging.getLogger(__name__)
+
+
+PORT_PATTERNS = ("/dev/serial/by-id/*", "/dev/ttyUSB*", "/dev/ttyACM*")
+
+
+def find_ports() -> list[str]:
+    """꽂혀 있는 USB 직렬 장치. 이름이 바뀌지 않는 by-id 경로가 있으면 그것만 돌려준다."""
+    for pattern in PORT_PATTERNS:
+        found = sorted(glob.glob(pattern))
+        if found:
+            return found
+    return []
+
+
+def resolve_port(port: str, finder: Callable[[], list[str]] = find_ports) -> str:
+    """설정의 port가 auto(또는 예전 자리표시)이면 꽂힌 컨버터를 찾아 그 경로를 돌려준다."""
+    if port != "auto" and "XXXX" not in port:
+        return port
+    found = finder()
+    if not found:
+        raise DriverError("USB-RS485 컨버터를 찾지 못했습니다. USB에 꽂혀 있는지 확인하세요")
+    if len(found) > 1:
+        raise DriverError(
+            "USB 직렬 장치가 여러 개입니다. 설정의 serial.port에 하나를 적으세요: "
+            + ", ".join(found)
+        )
+    return found[0]
 
 
 def _make_client(serial: SerialConfig) -> ModbusSerialClient:
@@ -37,22 +65,44 @@ class ModbusAnalogInput(AnalogInputDriver):
     ) -> None:
         self._serial = serial
         self._ai = ai
-        self._client = client_factory(serial)
-        name = "read_input_registers" if ai.function == 4 else "read_holding_registers"
-        self._read = getattr(self._client, name)
-        # pymodbus 판에 따라 국번 인자 이름이 다르다 (slave → device_id)
-        params = inspect.signature(self._read).parameters
-        self._unit_kw = "device_id" if "device_id" in params else "slave"
+        self._factory = client_factory
+        self._client: Any = None
+        self._read: Any = None
+        self._unit_kw = "slave"
+        self.port: str | None = None  # 지금 쓰는 포트 (아직 못 찾았으면 None)
 
     def _ensure_connected(self) -> None:
-        if self._client.connected:
+        if self._client is not None and self._client.connected:
             return
+        if self._client is None:
+            # 컨버터를 나중에 꽂아도 되도록 읽을 때마다 다시 찾는다
+            port = resolve_port(self._serial.port, find_ports)
+            client = self._factory(self._serial.model_copy(update={"port": port}))
+            fn = "read_input_registers" if self._ai.function == 4 else "read_holding_registers"
+            self._read = getattr(client, fn)
+            # pymodbus 판에 따라 국번 인자 이름이 다르다 (slave → device_id)
+            params = inspect.signature(self._read).parameters
+            self._unit_kw = "device_id" if "device_id" in params else "slave"
+            self._client, self.port = client, port
+            log.info("통신 포트: %s", port)
         try:
             ok = self._client.connect()
         except Exception as exc:
-            raise DriverError(f"통신 포트를 열지 못했습니다: {self._serial.port} ({exc})") from exc
+            self._drop()
+            raise DriverError(f"통신 포트를 열지 못했습니다: {self.port} ({exc})") from exc
         if not ok:
-            raise DriverError(f"통신 포트를 열지 못했습니다: {self._serial.port}")
+            port = self.port
+            self._drop()
+            raise DriverError(f"통신 포트를 열지 못했습니다: {port}")
+
+    def _drop(self) -> None:
+        """포트를 닫고 다음 읽기에서 다시 찾게 한다(컨버터를 뺐다 꽂은 경우)."""
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception:  # 이미 사라진 장치를 닫다가 나는 오류는 무시한다
+                log.debug("포트를 닫는 중 오류", exc_info=True)
+        self._client = None
 
     def read_raw(self, unit_id: int) -> int:
         self._ensure_connected()
@@ -63,7 +113,7 @@ class ModbusAnalogInput(AnalogInputDriver):
         except ModbusException as exc:
             raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다: {exc}") from exc
         except OSError as exc:  # USB 컨버터가 빠진 경우 등: 다음 읽기에서 다시 연다
-            self._client.close()
+            self._drop()
             raise DriverError(f"통신 포트 오류: {exc}") from exc
         if rr.isError():
             raise DriverError(f"국번 {unit_id} 모듈이 오류를 돌려주었습니다: {rr}")
@@ -79,10 +129,10 @@ class ModbusAnalogInput(AnalogInputDriver):
         except ModbusException as exc:
             raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다: {exc}") from exc
         except OSError as exc:
-            self._client.close()
+            self._drop()
             raise DriverError(f"통신 포트 오류: {exc}") from exc
         if rr.isError():
             raise DriverError(f"국번 {unit_id} 모듈이 쓰기를 거부했습니다: {rr}")
 
     def close(self) -> None:
-        self._client.close()
+        self._drop()

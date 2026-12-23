@@ -8,7 +8,7 @@ import pytest
 
 from flowrig.config import ModbusAiConfig, SerialConfig
 from flowrig.drivers.base import DriverError
-from flowrig.drivers.modbus_ai import ModbusAnalogInput
+from flowrig.drivers.modbus_ai import ModbusAnalogInput, resolve_port
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pty가 필요하다")
 
@@ -131,3 +131,25 @@ def test_write_register_frame_matches_vendor_document(modules, driver):
     assert modules.requests[-1] == bytes.fromhex("01 06 00 32 00 02 A9 C4")
     with pytest.raises(DriverError):
         driver.write_register(9, 0x0032, 2)
+
+
+def test_auto_port_picks_the_only_converter():
+    assert resolve_port("auto", lambda: ["/dev/serial/by-id/usb-A"]) == "/dev/serial/by-id/usb-A"
+    assert resolve_port("/dev/ttyUSB3", lambda: []) == "/dev/ttyUSB3"  # 직접 적은 경로는 그대로
+    with pytest.raises(DriverError, match="찾지 못했습니다"):
+        resolve_port("auto", lambda: [])
+    with pytest.raises(DriverError, match="여러 개"):
+        resolve_port("auto", lambda: ["/dev/a", "/dev/b"])
+
+
+def test_auto_port_finds_converter_plugged_in_later(modules, monkeypatch):
+    found: list[str] = []
+    monkeypatch.setattr("flowrig.drivers.modbus_ai.find_ports", lambda: found)
+    d = ModbusAnalogInput(SerialConfig(port="auto", timeout_s=0.2), ModbusAiConfig())
+    try:
+        with pytest.raises(DriverError, match="찾지 못했습니다"):
+            d.read_raw(1)
+        found.append(modules.port)  # 컨버터를 꽂았다
+        assert d.read_raw(1) == 0x7EEE and d.port == modules.port
+    finally:
+        d.close()

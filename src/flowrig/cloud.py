@@ -67,6 +67,10 @@ def http_transport(url: str, key: str, function: str, body: dict[str, Any]) -> A
             return json.loads(response.read().decode("utf-8") or "null")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300]
+        if "registration closed" in detail:
+            raise CloudError(
+                "새 장치 등록이 닫혀 있습니다. 관리자가 등록 대수를 늘려야 합니다"
+            ) from exc
         raise CloudError(
             f"외부 저장소가 거절했습니다 ({exc.code}): {detail}",
             unknown_device="unknown device" in detail,

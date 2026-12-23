@@ -58,14 +58,7 @@ if [ ! -f "$ETC/config.yaml" ]; then
         -e '/^cloud:/,/^$/s|enabled: false|enabled: true|' \
         "$APP/config/config.example.yaml" > "$ETC/config.yaml"
     echo "   새 설정 파일을 만들었습니다: $ETC/config.yaml"
-    # RS485 컨버터가 하나만 꽂혀 있으면 포트를 자동으로 적는다
-    PORTS=(/dev/serial/by-id/*)
-    if [ -e "${PORTS[0]}" ] && [ "${#PORTS[@]}" -eq 1 ]; then
-        sed -i "s|port: /dev/serial/by-id/usb-XXXX|port: ${PORTS[0]}|" "$ETC/config.yaml"
-        echo "   통신 포트: ${PORTS[0]}"
-    else
-        echo "   ※ serial.port를 직접 적어야 합니다 (ls /dev/serial/by-id/)"
-    fi
+    echo "   통신 포트는 자동으로 찾습니다(serial.port: auto). 컨버터는 나중에 꽂아도 됩니다."
 else
     echo "   기존 설정을 그대로 둡니다: $ETC/config.yaml"
 fi

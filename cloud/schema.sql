@@ -6,6 +6,8 @@
 --   웹   → flowrig_view(코드): 현재값과 시험 목록 (읽기 전용)
 --          flowrig_view_samples(코드, 시험번호): 시험의 측정값 (점이 많으면 추림)
 -- 비밀값은 장치만 알고(쓰기), 연결 코드는 사람이 웹에 넣는다(읽기).
+-- 주소와 공개용 키는 저장소에 공개되어 있으므로, 등록할 수 있는 장치 수를 flowrig_settings.max_devices로 막는다.
+--   장치를 더 달 때:  update public.flowrig_settings set max_devices = 2;
 
 create table if not exists public.devices (
   id uuid primary key default gen_random_uuid(),
@@ -16,6 +18,13 @@ create table if not exists public.devices (
   last_seen_at timestamptz,
   latest jsonb
 );
+
+create table if not exists public.flowrig_settings (
+  id boolean primary key default true check (id),
+  max_devices int not null default 1
+);
+insert into public.flowrig_settings (id) values (true) on conflict do nothing;
+alter table public.flowrig_settings enable row level security;
 
 create table if not exists public.tests (
   device_id uuid not null references public.devices(id) on delete cascade,
@@ -98,6 +107,11 @@ begin
   if v_code is not null then
     update public.devices set name = left(coalesce(p_name, ''), 80) where secret_hash = v_hash;
     return v_code;
+  end if;
+  -- 새 장치는 정해 둔 대수까지만 받는다
+  if (select count(*) from public.devices)
+     >= coalesce((select max_devices from public.flowrig_settings), 1) then
+    raise exception 'registration closed' using errcode = '42501';
   end if;
   loop
     v_code := public.flowrig_new_code();
