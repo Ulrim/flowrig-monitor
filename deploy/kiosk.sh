@@ -5,6 +5,11 @@
 ROTATE=auto                       # 화면 회전: auto | 90 | 270 | 180 | normal
                                   # auto: 세로형 화면(Touch Display 2)이면 90, 가로형(구형 7인치)이면 그대로
 URL=http://127.0.0.1:8080/
+
+# 두 번 실행돼도 하나만 남긴다
+exec 9>"${XDG_RUNTIME_DIR:-/tmp}/flowrig-kiosk.lock"
+flock -n 9 || exit 0
+
 [ -r /etc/flowrig/kiosk.conf ] && . /etc/flowrig/kiosk.conf
 
 # 한글 파일명 저장 등을 위해 UTF-8 로캘을 보장한다

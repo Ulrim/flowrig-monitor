@@ -27,15 +27,16 @@ fi
 RUN_HOME="$(getent passwd "$RUN_USER" | cut -d: -f6)"
 echo "== 설치 대상 사용자: $RUN_USER ($RUN_HOME)"
 
-echo "== 1/7 필요한 꾸러미 설치"
+echo "== 1/8 필요한 꾸러미 설치"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q python3 python3-venv rsync curl fonts-noto-cjk wlr-randr
+apt-get install -y -q python3 python3-venv python3-pip rsync curl util-linux \
+    fonts-noto-cjk fonts-nanum locales tzdata network-manager wlr-randr
 if ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
     apt-get install -y -q chromium || apt-get install -y -q chromium-browser
 fi
 
-echo "== 2/7 프로그램 복사: $APP"
+echo "== 2/8 프로그램 복사: $APP"
 mkdir -p "$APP"
 rsync -a --delete \
     --exclude '.git' --exclude '.venv' --exclude 'data' --exclude '__pycache__' \
@@ -43,12 +44,12 @@ rsync -a --delete \
     "$SRC"/ "$APP"/
 chmod +x "$APP"/deploy/*.sh "$APP"/tools/*.py
 
-echo "== 3/7 파이썬 환경 (처음에는 인터넷이 필요하다)"
+echo "== 3/8 파이썬 환경 (처음에는 인터넷이 필요하다)"
 [ -x "$APP/.venv/bin/python" ] || python3 -m venv "$APP/.venv"
 "$APP/.venv/bin/pip" install --quiet --upgrade pip
 "$APP/.venv/bin/pip" install --quiet "$APP"
 
-echo "== 4/7 설정과 데이터 폴더"
+echo "== 4/8 설정과 데이터 폴더"
 mkdir -p "$ETC" "$DATA/export"
 if [ ! -f "$ETC/config.yaml" ]; then
     sed -e 's|^mode: sim .*|mode: real            # real \| sim|' \
@@ -81,7 +82,24 @@ polkit.addRule(function(action, subject) {
 });
 POLKIT
 
-echo "== 5/7 라즈베리파이 설정 (1-Wire, 자동 로그인, 화면 꺼짐 방지)"
+echo "== 5/8 한국어·시간대 (건너뛰려면 FLOWRIG_KOREAN=0)"
+if [ "${FLOWRIG_KOREAN:-1}" = 1 ]; then
+    if command -v raspi-config >/dev/null; then
+        raspi-config nonint do_change_locale ko_KR.UTF-8 || echo "   ※ 한국어 설정 실패 (raspi-config에서 직접 고르세요)"
+        raspi-config nonint do_change_timezone Asia/Seoul || echo "   ※ 시간대 설정 실패"
+        # 와이파이는 나라를 정해야 켜진다
+        raspi-config nonint do_wifi_country KR || echo "   ※ 와이파이 나라 설정 실패"
+    else
+        sed -i 's/^# *ko_KR.UTF-8 UTF-8/ko_KR.UTF-8 UTF-8/' /etc/locale.gen 2>/dev/null || true
+        locale-gen ko_KR.UTF-8 >/dev/null 2>&1 && update-locale LANG=ko_KR.UTF-8 || echo "   ※ 한국어 설정 실패"
+        timedatectl set-timezone Asia/Seoul 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Seoul /etc/localtime
+    fi
+    # 인터넷에 연결되면 시각을 자동으로 맞춘다 (라즈베리파이에는 시계 전지가 없다)
+    timedatectl set-ntp true 2>/dev/null || true
+    echo "   한국어(ko_KR.UTF-8), 시간대 Asia/Seoul, 한글 글꼴"
+fi
+
+echo "== 6/8 라즈베리파이 설정 (1-Wire, 자동 로그인, 화면 꺼짐 방지)"
 if command -v raspi-config >/dev/null; then
     raspi-config nonint do_onewire 0           # GPIO4 1-Wire 켜기 (DS18B20)
     raspi-config nonint do_boot_behaviour B4   # 데스크톱으로 자동 로그인
@@ -90,17 +108,17 @@ else
     echo "   raspi-config가 없습니다. 라즈베리파이가 아니면 이 단계는 건너뜁니다."
 fi
 
-echo "== 6/7 서비스 등록"
+echo "== 7/8 서비스 등록"
 sed "s/@USER@/$RUN_USER/g" "$APP/deploy/flowrig.service" > /etc/systemd/system/flowrig.service
 systemctl daemon-reload
 systemctl enable flowrig.service
 systemctl restart flowrig.service
 
-echo "== 7/7 전체화면 자동 실행"
+echo "== 8/8 전체화면 자동 실행"
 install -d -o "$RUN_USER" -g "$RUN_USER" "$RUN_HOME/.config/autostart"
 install -o "$RUN_USER" -g "$RUN_USER" -m 644 "$APP/deploy/kiosk.desktop" \
     "$RUN_HOME/.config/autostart/flowrig-kiosk.desktop"
-# 데스크톱(labwc)에서는 터치 좌표가 화면 회전을 자동으로 따라간다.
+# Raspberry Pi OS의 데스크톱(labwc, X11 모두)은 로그인할 때 이 폴더의 항목을 실행한다.
 
 sleep 3
 echo
@@ -111,4 +129,4 @@ else
 fi
 echo "다른 PC·휴대폰 브라우저에서 볼 주소 (같은 망):"
 for ip in $(hostname -I); do echo "   http://$ip:8080/"; done
-echo "재부팅하면 화면이 자동으로 뜹니다:  sudo reboot"
+echo "재부팅하면 한국어가 적용되고 화면이 자동으로 뜹니다:  sudo reboot"
