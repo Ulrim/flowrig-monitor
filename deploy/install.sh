@@ -30,10 +30,20 @@ echo "== 설치 대상 사용자: $RUN_USER ($RUN_HOME)"
 echo "== 1/8 필요한 꾸러미 설치"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
-apt-get install -y -q python3 python3-venv python3-pip rsync curl util-linux \
-    fonts-noto-cjk fonts-nanum locales tzdata network-manager wlr-randr
+# 없으면 프로그램이 돌지 않는 것
+apt-get install -y -q python3 python3-venv python3-pip rsync curl util-linux
+# 있으면 좋은 것: 하나가 없어도 설치를 멈추지 않는다
+for pkg in fonts-noto-cjk fonts-nanum locales tzdata network-manager wlr-randr; do
+    apt-get install -y -q "$pkg" || echo "   ※ $pkg 설치 실패 (건너뜁니다)"
+done
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "파이썬 3.11 이상이 필요합니다 (지금: $(python3 --version))." >&2
+    echo "Raspberry Pi OS (64-bit) Bookworm 이상으로 다시 설치하세요." >&2
+    exit 1
+fi
 if ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
-    apt-get install -y -q chromium || apt-get install -y -q chromium-browser
+    apt-get install -y -q chromium || apt-get install -y -q chromium-browser \
+        || echo "   ※ chromium 설치 실패: 화면이 자동으로 뜨지 않습니다"
 fi
 
 echo "== 2/8 프로그램 복사: $APP"
@@ -46,7 +56,7 @@ chmod +x "$APP"/deploy/*.sh "$APP"/tools/*.py
 
 echo "== 3/8 파이썬 환경 (처음에는 인터넷이 필요하다)"
 [ -x "$APP/.venv/bin/python" ] || python3 -m venv "$APP/.venv"
-"$APP/.venv/bin/pip" install --quiet --upgrade pip
+"$APP/.venv/bin/pip" install --quiet --upgrade pip || true
 "$APP/.venv/bin/pip" install --quiet "$APP"
 
 echo "== 4/8 설정과 데이터 폴더"
@@ -67,6 +77,7 @@ fi
 chown -R "$RUN_USER:$RUN_USER" "$ETC" "$DATA"
 usermod -aG dialout "$RUN_USER"
 # 화면(설정 > 망 연결)에서 와이파이를 바꿀 수 있게 서비스 사용자에게 NetworkManager 권한을 준다
+mkdir -p /etc/polkit-1/rules.d
 cat > /etc/polkit-1/rules.d/50-flowrig-network.rules <<POLKIT
 polkit.addRule(function(action, subject) {
     if (action.id.indexOf("org.freedesktop.NetworkManager.") == 0 && subject.user == "$RUN_USER") {
@@ -94,9 +105,10 @@ fi
 
 echo "== 6/8 라즈베리파이 설정 (1-Wire, 자동 로그인, 화면 꺼짐 방지)"
 if command -v raspi-config >/dev/null; then
-    raspi-config nonint do_onewire 0           # GPIO4 1-Wire 켜기 (DS18B20)
-    raspi-config nonint do_boot_behaviour B4   # 데스크톱으로 자동 로그인
-    raspi-config nonint do_blanking 1          # 화면 꺼짐(blanking) 끄기
+    # 하나가 실패해도 뒤의 서비스 등록까지는 가야 한다
+    raspi-config nonint do_onewire 0 || echo "   ※ 1-Wire 켜기 실패 (수온 센서를 쓸 때 raspi-config에서 켜세요)"
+    raspi-config nonint do_boot_behaviour B4 || echo "   ※ 자동 로그인 설정 실패 (raspi-config > System > Boot / Auto Login)"
+    raspi-config nonint do_blanking 1 || echo "   ※ 화면 꺼짐 방지 설정 실패"
 else
     echo "   raspi-config가 없습니다. 라즈베리파이가 아니면 이 단계는 건너뜁니다."
 fi
