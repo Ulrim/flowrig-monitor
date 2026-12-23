@@ -156,7 +156,12 @@ def test_csv_content(store):
     data = store.csv_bytes(test.id)
     assert data.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM
     rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
-    assert tuple(rows[0]) == CSV_HEADER
+    assert tuple(rows[0]) == tuple(t.format(p="bar") for t in CSV_HEADER)
+    # 표시 단위를 주면 압력 열의 머리글과 값이 그 단위로 나온다
+    kgf = list(csv.reader(io.StringIO(store.csv_text(test.id, "kgf/cm2"))))
+    assert kgf[0][2:5] == ["전단 압력(kgf/cm²)", "후단 압력(kgf/cm²)", "차압(kgf/cm²)"]
+    assert kgf[1][2:6] == ["2.549", "2.345", "0.204", "8.00"]  # 2.5 bar = 2.549 kgf/cm²
+    assert kgf[2][2:5] == ["", "2.345", ""]
     assert rows[0][0] == "시각" and rows[0][7] == "수온-필터 입구(℃)" and rows[0][10] == "상태"
     assert rows[1] == ["2026-12-21 09:30:00", "0", "2.500", "2.300", "0.200", "8.00", "0.00",
                        "22.00", "22.40", "250.0", "정상"]  # fmt: skip

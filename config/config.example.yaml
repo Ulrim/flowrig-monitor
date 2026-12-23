@@ -37,13 +37,13 @@ temperature:
   TT2: {name: 수온(저수조), w1_id: "28-000000000002", offset: 0.0}
 
 display:
-  pressure_unit: bar   # bar | kgf/cm2 | kPa
+  pressure_unit: kgf/cm2   # kgf/cm2 | bar | kPa (센서 명판 단위에 맞춘 기본값)
 
 alarms:
   temp_high_c: 40.0
   flow_low_lpm: 1.0     # 시험 중에만 판정
-  dp_high_bar: 1.0
-  p_in_high_bar: 5.0
+  dp_high_bar: 0.980665      # 차압 높음 = 1.0 kgf/cm² (값은 bar로 적는다. 화면에서는 표시 단위로 고친다)
+  p_in_high_bar: 4.903325    # 전단 압력 높음 = 5.0 kgf/cm²
   wire_break_mA: 3.6
   over_range_mA: 21.0
   module_timeout_s: 5

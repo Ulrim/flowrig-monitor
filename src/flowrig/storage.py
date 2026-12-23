@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from flowrig.collector import Sample
-from flowrig.convert import describe_status
+from flowrig.convert import describe_status, from_bar
 
 log = logging.getLogger(__name__)
 
@@ -79,9 +79,9 @@ SUMMARY_FIELDS = (
 CSV_HEADER = (
     "시각",
     "경과(초)",
-    "전단 압력(bar)",
-    "후단 압력(bar)",
-    "차압(bar)",
+    "전단 압력({p})",
+    "후단 압력({p})",
+    "차압({p})",
     "유량(L/min)",
     "적산 유량(L)",
     "수온-필터 입구(℃)",
@@ -89,6 +89,7 @@ CSV_HEADER = (
     "전도도(µS/cm)",
     "상태",
 )
+_PRESSURE_COLUMNS = ("p_in_bar", "p_out_bar", "dp_bar")
 # CSV 열 순서와 소수 자릿수
 _CSV_COLUMNS = (
     ("p_in_bar", 3),
@@ -397,8 +398,10 @@ class Storage:
 
     # --- CSV ------------------------------------------------------------------
 
-    def csv_text(self, test_id: int) -> str:
-        """시험 한 건의 CSV 내용(BOM 제외)."""
+    def csv_text(self, test_id: int, pressure_unit: str = "bar") -> str:
+        """시험 한 건의 CSV 내용(BOM 제외). 압력 열은 pressure_unit(표시 단위)로 적는다."""
+        p_label = {"kgf/cm2": "kgf/cm²"}.get(pressure_unit, pressure_unit)
+        p_digits = 1 if pressure_unit == "kPa" else 3
         test = self.get_test(test_id)
         started = datetime.fromisoformat(test.started_at)
         out = io.StringIO()
@@ -410,12 +413,20 @@ class Storage:
                 (test_id,),
             ).fetchone()
         columns = [c for c in _CSV_COLUMNS if has_cond or c[0] != "cond_us"]
-        writer.writerow([t for t in CSV_HEADER if has_cond or not t.startswith("전도도")])
+        writer.writerow(
+            [t.format(p=p_label) for t in CSV_HEADER if has_cond or not t.startswith("전도도")]
+        )
         for row in self.iter_samples(test_id=test_id):
             ts = datetime.fromisoformat(row["ts"])
-            values = [
-                "" if row[col] is None else f"{row[col]:.{digits}f}" for col, digits in columns
-            ]
+            values = []
+            for col, digits in columns:
+                value = row[col]
+                if value is None:
+                    values.append("")
+                elif col in _PRESSURE_COLUMNS:
+                    values.append(f"{from_bar(value, pressure_unit):.{p_digits}f}")
+                else:
+                    values.append(f"{value:.{digits}f}")
             writer.writerow(
                 [
                     f"{ts:%Y-%m-%d %H:%M:%S}",
@@ -426,17 +437,17 @@ class Storage:
             )
         return out.getvalue()
 
-    def csv_bytes(self, test_id: int) -> bytes:
+    def csv_bytes(self, test_id: int, pressure_unit: str = "bar") -> bytes:
         """UTF-8 BOM을 붙인 CSV (엑셀에서 한글이 깨지지 않는다)."""
-        return self.csv_text(test_id).encode("utf-8-sig")
+        return self.csv_text(test_id, pressure_unit).encode("utf-8-sig")
 
-    def export_csv(self, test_id: int, directory: str | Path) -> Path:
+    def export_csv(self, test_id: int, directory: str | Path, pressure_unit: str = "bar") -> Path:
         """지정한 폴더(USB 등)에 CSV를 저장하고 경로를 돌려준다."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / csv_filename(self.get_test(test_id))
         with open(path, "wb") as f:
-            f.write(self.csv_bytes(test_id))
+            f.write(self.csv_bytes(test_id, pressure_unit))
             f.flush()
             os.fsync(f.fileno())  # 저장 직후 USB를 뽑아도 내용이 남게 한다
         return path

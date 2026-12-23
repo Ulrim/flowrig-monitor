@@ -254,7 +254,10 @@ class Runtime:
         else:
             target, kind = self.config.export_dir, "local"
         try:
-            return self.storage.export_csv(test_id, target), kind
+            return (
+                self.storage.export_csv(test_id, target, self.config.display.pressure_unit),
+                kind,
+            )
         except OSError as exc:
             raise RequestError(f"CSV를 저장하지 못했습니다: {exc}") from exc
 

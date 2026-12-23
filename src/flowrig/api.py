@@ -263,7 +263,7 @@ def create_app(rt: Runtime, manage_runtime: bool = True) -> FastAPI:
     def download_csv(test_id: int) -> Response:
         name = csv_filename(rt.storage.get_test(test_id))
         return Response(
-            rt.storage.csv_bytes(test_id),
+            rt.storage.csv_bytes(test_id, rt.config.display.pressure_unit),
             media_type="text/csv; charset=utf-8",
             headers={
                 "Content-Disposition": f'attachment; filename="test_{test_id}.csv"; '

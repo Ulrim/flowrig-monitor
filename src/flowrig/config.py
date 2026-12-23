@@ -80,7 +80,8 @@ class TemperatureConfig(_Model):
 
 
 class DisplayConfig(_Model):
-    pressure_unit: Literal["bar", "kgf/cm2", "kPa"] = "bar"
+    # 센서(TPS20, 0~10 kgf/cm²) 명판 단위에 맞춘다
+    pressure_unit: Literal["bar", "kgf/cm2", "kPa"] = "kgf/cm2"
 
 
 class AlarmConfig(_Model):

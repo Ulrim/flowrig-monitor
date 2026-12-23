@@ -78,7 +78,7 @@
   const P_LABEL = { bar: "bar", "kgf/cm2": "kgf/cm²", kPa: "kPa" };
   const P_DIGITS = { bar: 2, "kgf/cm2": 2, kPa: 1 };
   const DP_DIGITS = { bar: 3, "kgf/cm2": 3, kPa: 1 };
-  const punit = () => (state.live && state.live.pressure_unit) || "bar";
+  const punit = () => (state.live && state.live.pressure_unit) || "kgf/cm2";
   const pconv = (bar) => (bar === null || bar === undefined ? null : bar * P_FACTOR[punit()]);
 
   // 화면에 보이는 양: 값 꺼내기, 단위, 자릿수
@@ -223,7 +223,8 @@
       const value = h("span", { class: "num" }, "--");
       const unit = h("span", { class: "unit" });
       const st = h("div", { class: "state" });
-      const card = h("div", { class: "card panel" }, h("div", { class: "name" }, QUANT[key].name), h("div", { class: "value" }, value, unit), st);
+      // 단위는 이름 줄 오른쪽에 둔다: kgf/cm²처럼 긴 단위에서도 큰 숫자가 잘리지 않는다
+      const card = h("div", { class: "card panel" }, h("div", { class: "head" }, h("div", { class: "name" }, QUANT[key].name), unit), h("div", { class: "value" }, value), st);
       mon.cards[key] = { card, value, unit, st };
       cards.append(card);
     }
@@ -443,6 +444,7 @@
     try {
       state.lastDone = await api.post(`/api/tests/${t.id}/stop`);
       if (state.live) state.live.test = null;
+      updateTop(); // 위쪽 '시험 중' 표시를 다음 수신을 기다리지 않고 바로 지운다
       buildTest();
       updateTest();
       loadHistory();
@@ -634,22 +636,26 @@
             h("td", {}, UNIT_TEXT[ch.unit] || ch.unit));
         }))),
       h("div", { class: "setrow" }, h("span", {}, "압력 표시 단위"), unitSeg),
-      h("div", { class: "note" }, "센서의 측정 범위에 맞춰 넣습니다. 압력은 저장할 때 bar로 통일하고, 화면에서만 표시 단위로 바꿉니다."),
+      h("div", { class: "note" }, "센서의 측정 범위에 맞춰 넣습니다. 압력 표시 단위는 화면, 경보 기준, CSV에 함께 적용됩니다."),
       h("div", { class: "foot" }, reloadButton(), h("button", { class: "btn primary", onclick: () => saveDraft("채널 범위와 표시 단위를 저장할까요?") }, "저장")));
   }
 
   function paneAlarms(pane) {
     const a = state.settings.draft.alarms;
+    // 압력 기준은 bar로 저장하고, 화면에서는 표시 단위로 보여 주고 고친다
+    const pu = state.settings.draft.display.pressure_unit;
+    const pl = P_LABEL[pu], pf = P_FACTOR[pu];
+    const r4 = (v) => Number(v.toPrecision(4));
     const rows = [
       ["temp_high_c", "수온 높음", "℃", 0, 100], ["flow_low_lpm", "유량 낮음 (시험 중)", "L/min", 0, 1000],
-      ["dp_high_bar", "차압 높음", "bar", 0.001, 100], ["p_in_high_bar", "전단 압력 높음", "bar", 0.001, 100],
+      ["dp_high_bar", "차압 높음", pl, 0.001, 10000, pf], ["p_in_high_bar", "전단 압력 높음", pl, 0.001, 10000, pf],
       ["wire_break_mA", "단선 판정 전류", "mA", 0, 4], ["over_range_mA", "범위 초과 판정 전류", "mA", 20, 25],
       ["module_timeout_s", "모듈 무응답 시간", "초", 1, 600], ["temp_timeout_s", "수온 센서 무응답 시간", "초", 1, 600],
     ];
     pane.append(
       h("div", { class: "title" }, "경보 기준"),
-      h("div", { class: "grid2" }, rows.map(([key, label, unit, min, max]) =>
-        h("div", { class: "setrow" }, h("span", {}, `${label} (${unit})`), numField(label, () => a[key], (v) => { a[key] = v; }, { unit, min, max })))),
+      h("div", { class: "grid2" }, rows.map(([key, label, unit, min, max, f = 1]) =>
+        h("div", { class: "setrow" }, h("span", {}, `${label} (${unit})`), numField(label, () => r4(a[key] * f), (v) => { a[key] = f === 1 ? v : Number((v / f).toPrecision(7)); }, { unit, min, max })))),
       h("div", { class: "note" }, "펌프 허용 수온은 45 ℃입니다. 경보는 조건이 5초 이상 정상이면 풀립니다. 소리는 나지 않고 화면에만 표시됩니다."),
       h("div", { class: "foot" }, reloadButton(), h("button", { class: "btn primary", onclick: () => saveDraft("경보 기준을 저장할까요?") }, "저장")));
   }

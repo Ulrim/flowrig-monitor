@@ -36,6 +36,8 @@ const scale = Number(process.env.SHOT_SCALE || 1);
       const clipped = [];
       for (const p of document.querySelectorAll(".page.active .panel")) {
         if (p.scrollHeight > p.clientHeight + 2) clipped.push(`${p.className} ${p.scrollHeight}>${p.clientHeight}`);
+        // 가로로 잘리거나 화면 밖으로 나간 칸 (긴 단위가 카드를 밀어내는 경우)
+        if (p.getBoundingClientRect().right > 1281 || p.scrollWidth > p.clientWidth + 2) clipped.push(`가로 넘침: ${p.className} ${p.textContent.trim().slice(0, 12)}`);
       }
       const fonts = new Set();
       for (const e of document.querySelectorAll("body *")) {
@@ -127,7 +129,7 @@ const scale = Number(process.env.SHOT_SCALE || 1);
   const csv = require("fs").readFileSync(await download.path());
   check(csv[0] === 0xef && csv[1] === 0xbb && csv[2] === 0xbf, "CSV에 BOM이 없음");
   const lines = csv.toString("utf8").trim().split("\r\n");
-  check(lines[0].includes("시각,경과(초),전단 압력(bar)"), "CSV 머리글이 다름");
+  check(lines[0].includes("시각,경과(초),전단 압력(kgf/cm²)"), "CSV 머리글이 다름");
   check(lines.length >= 5, "CSV 행이 너무 적음: " + lines.length);
 
   // 검색

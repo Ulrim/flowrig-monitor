@@ -39,7 +39,7 @@ def wait_for(predicate, timeout=3.0):
 
 def test_status(app):
     s = wait_for(lambda: (r := app.get("/api/status").json())["values"] and r)
-    assert s["mode"] == "sim" and s["pressure_unit"] == "bar"
+    assert s["mode"] == "sim" and s["pressure_unit"] == "kgf/cm2"
     assert s["values"]["p_in_bar"] == pytest.approx(2.5, abs=0.05)
     assert s["values"]["flow_lpm"] == pytest.approx(8.0, abs=0.3)
     assert s["values"]["temp_in_c"] == pytest.approx(22.0, abs=0.3)

@@ -206,11 +206,11 @@ LANG=C.UTF-8 node tests/e2e/screen_flow.js
 | `channels.<태그>.zero` | 0.0 | 영점 보정값(물리량에 더함) |
 | `temperature.<태그>.w1_id` | | DS18B20 고유번호(`28-...`) |
 | `temperature.<태그>.offset` | 0.0 | 수온 보정값(℃) |
-| `display.pressure_unit` | `bar` | 압력 표시 단위: `bar`, `kgf/cm2`, `kPa` |
+| `display.pressure_unit` | `kgf/cm2` | 압력 표시 단위: `kgf/cm2`, `bar`, `kPa`. 화면, 경보 기준 화면, CSV에 함께 적용된다 |
 | `alarms.temp_high_c` | 40.0 | 수온 높음 경보 기준(℃) |
 | `alarms.flow_low_lpm` | 1.0 | 유량 낮음 경보 기준(L/min), 시험 중에만 판정 |
-| `alarms.dp_high_bar` | 1.0 | 차압 높음 경보 기준(bar) |
-| `alarms.p_in_high_bar` | 5.0 | 전단 압력 높음 경보 기준(bar) |
+| `alarms.dp_high_bar` | 0.980665 | 차압 높음 경보 기준. 파일에는 bar로 적는다(예시 값은 1 kgf/cm²). 화면에서는 표시 단위로 고친다 |
+| `alarms.p_in_high_bar` | 4.903325 | 전단 압력 높음 경보 기준. 파일에는 bar로 적는다(예시 값은 5 kgf/cm²) |
 | `alarms.wire_break_mA` / `over_range_mA` | 3.6 / 21.0 | 단선·범위 초과 판정 전류 |
 | `alarms.module_timeout_s` / `temp_timeout_s` | 5 / 10 | 모듈·수온 센서 무응답 경보까지의 시간(초) |
 | `server.port` / `lan_access` | 8080 / false | 포트, 같은 망 접속 허용(기본은 본체에서만) |

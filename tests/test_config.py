@@ -39,7 +39,7 @@ def test_omitted_sections_get_defaults():
         del data[key]
     cfg = parse_config(data)
     assert cfg.serial.baudrate == 9600
-    assert cfg.display.pressure_unit == "bar"
+    assert cfg.display.pressure_unit == "kgf/cm2"
     assert cfg.sim.wire_break == []
 
 
