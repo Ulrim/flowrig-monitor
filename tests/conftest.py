@@ -13,6 +13,9 @@ def cfg(tmp_path) -> Config:
     """전도도(CT1)까지 있는 설정. 예시 설정에는 CT1이 없어 여기서 더한다."""
     data = load_config(EXAMPLE).model_dump(mode="json", by_alias=True)
     data["channels"]["CT1"] = CT1
+    # 시험은 계산하기 쉬운 1초 주기·5회 평균으로 돌린다 (예시 설정은 0.5초·3회)
+    data["sample_interval_s"] = 1.0
+    data["modbus_ai"]["reads_per_sample"] = 5
     config = parse_config(data)
     config.data_dir = tmp_path / "data"
     return config

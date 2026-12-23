@@ -1,7 +1,7 @@
 # flowrig — 수류 시험장치 모니터링
 
 샤워필터 시험용 순환 수류 시험장치의 모니터링 프로그램이다. 라즈베리파이 4(요청서 기준은 5, 둘 다 동작)에서 실행되며
-센서 값을 1초마다 읽어 저장하고 7인치 터치 화면에 보여 준다. 읽기 전용이며 펌프·밸브는 제어하지 않는다.
+센서 값을 0.5초마다 읽어 저장하고 7인치 터치 화면에 보여 준다. 읽기 전용이며 펌프·밸브는 제어하지 않는다.
 
 개발 사양은 `모니터링_프로그램_개발_요청서_Claude_Code용.md`에 있다.
 
@@ -91,7 +91,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 
 ## 수집과 환산
 
-- 주기(기본 1초)마다 모듈(압력 2, 유량 1)을 차례로 읽는다. 모듈마다 `reads_per_sample`회 읽어 평균하고,
+- 주기(기본 0.5초)마다 모듈(압력 2, 유량 1)을 차례로 읽는다. 모듈마다 `reads_per_sample`회 읽어 평균하고,
   모듈 읽기 전체가 주기의 70%를 넘지 않도록 채널별 시간 예산을 넘기면 읽은 만큼만 평균한다
 - 읽기에 실패하면 그 주기 안에서 한 번 다시 시도한다. 연속 실패 중인 모듈은 주기마다 한 번만 시도한다.
   모듈 하나가 실패해도 나머지는 계속 읽는다
@@ -192,7 +192,7 @@ LANG=C.UTF-8 node tests/e2e/screen_flow.js
 | `mode` | `real` | `real`은 실제 장치, `sim`은 모의 모드 |
 | `channels`, `temperature` | | 태그는 `PT1`·`PT2`·`FT1`, `TT1`·`TT2`로 고정. 전도도를 잴 때만 `CT1`을 더한다(없으면 화면·경보·CSV에 나오지 않음) |
 | `data_dir` | `/var/lib/flowrig` | 데이터 위치(`flowrig.db`, `export/`). 예시 설정은 `./data` |
-| `sample_interval_s` | 1.0 | 수집 주기(초) |
+| `sample_interval_s` | 0.5 | 수집 주기(초). 모듈 읽기가 주기의 70% 안에 끝나지 않으면 읽은 만큼만 평균한다 |
 | `serial.port` | | USB-RS485 컨버터 경로. `/dev/serial/by-id/...` 고정 경로를 쓴다 |
 | `serial.baudrate` / `parity` / `stopbits` | 9600 / N / 1 | 통신 조건 |
 | `serial.timeout_s` | 0.3 | 모듈 응답 대기 시간(초) |

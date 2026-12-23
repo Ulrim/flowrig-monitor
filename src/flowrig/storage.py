@@ -419,7 +419,7 @@ class Storage:
             writer.writerow(
                 [
                     f"{ts:%Y-%m-%d %H:%M:%S}",
-                    max(0, round((ts - started).total_seconds())),
+                    f"{max(0.0, (ts - started).total_seconds()):.1f}",
                     *values,
                     describe_status(row["status"]),
                 ]

@@ -3,7 +3,7 @@
 # 실제 장치에서는 /etc/flowrig/config.yaml 에 두고 mode 를 real 로 바꾼다.
 
 mode: sim             # real | sim
-sample_interval_s: 1.0
+sample_interval_s: 0.5
 data_dir: ./data      # 데이터 위치. 실제 장치에서는 /var/lib/flowrig
 
 serial:
@@ -19,7 +19,7 @@ modbus_ai:            # JK-420MA-C01-CH1
   count: 1
   raw_offset: 30000   # mA = (raw − raw_offset) / raw_per_mA
   raw_per_mA: 249
-  reads_per_sample: 5 # 주기마다 읽어 평균하는 횟수
+  reads_per_sample: 3 # 주기마다 읽어 평균하는 횟수 (0.5초 주기 안에 모듈 3개를 읽어야 한다)
 
 channels:
   PT1: {name: 전단 압력, unit_id: 1, min: 0, max: 10, unit: kgf/cm2,
