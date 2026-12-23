@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from flowrig import __version__
-from flowrig.config import CHANNEL_KEYS, ConfigError, parse_config
+from flowrig.config import CHANNEL_KEYS, Config, ConfigError, parse_config
 from flowrig.network import NetworkError
 from flowrig.runtime import RequestError, Runtime, test_dict
 from flowrig.storage import NotFoundError, StorageError, csv_filename, to_iso
@@ -322,12 +322,12 @@ def create_app(rt: Runtime, manage_runtime: bool = True) -> FastAPI:
 
     @app.get("/api/calibration/measure", summary="보정 전 전류의 최근 5초 평균", tags=["설정"])
     def calibration_measure(channel: str = Query(...)) -> dict[str, Any]:
-        _check_channel(channel)
+        _check_channel(channel, rt.config)
         return rt.measure_current(channel)
 
     @app.post("/api/calibration/current", summary="전류 2점 보정값 계산·저장", tags=["설정"])
     def calibration_current(body: CurrentCalibration) -> dict[str, Any]:
-        _check_channel(body.channel)
+        _check_channel(body.channel, rt.config)
         return rt.calibrate_current(body.channel, body.measured_at_4, body.measured_at_20)
 
     @app.get(
@@ -424,6 +424,8 @@ def lan_addresses() -> list[str]:
     return [ip for ip in dict.fromkeys(found) if not ip.startswith("127.")]
 
 
-def _check_channel(channel: str) -> None:
+def _check_channel(channel: str, config: Config) -> None:
     if channel not in CHANNEL_KEYS:
         raise HTTPException(400, f"채널은 {', '.join(CHANNEL_KEYS)} 중 하나여야 합니다")
+    if channel not in config.channels:
+        raise HTTPException(400, f"{channel} 채널은 설정에 없어 쓰지 않습니다")

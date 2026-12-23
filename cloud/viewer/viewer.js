@@ -91,7 +91,7 @@
     $("running").hidden = !t;
     if (t) $("running").replaceChildren(el("b", {}, `시험 ${t.id}번 진행 중`), ` — ${t.name} · 경과 ${hms(t.elapsed_s)}`);
     const values = latest.values || {};
-    $("cards").replaceChildren(...Object.keys(Q).map((k) => el("div", { class: "card" }, el("div", { class: "l" }, Q[k].name),
+    $("cards").replaceChildren(...Object.keys(Q).filter((k) => k !== "cond_us" || (latest.channels && latest.channels.CT1)).map((k) => el("div", { class: "card" }, el("div", { class: "l" }, Q[k].name),
       el("div", {}, el("span", { class: "v num" }, online ? qtext(k, values[k]) : "--"), el("span", { class: "u" }, unitOf(k))))));
     $("tests").replaceChildren(...(data.tests.length ? data.tests.map((x) => {
       const [text, cls] = STATUS[x.status] || [x.status, ""];
@@ -127,7 +127,7 @@
     $("d-title").textContent = `#${t.test_id} ${t.name}`;
     $("d-sub").textContent = [`${when(t.started_at)} ~ ${t.ended_at ? when(t.ended_at) : "진행 중"}`, t.condition, t.note, t.summary ? `시험 시간 ${hms(s.duration_s)} · 적산 유량 ${fmt(s.total_l, 1)} L` : null].filter(Boolean).join(" · ");
     $("d-kinds").replaceChildren(...Object.entries(KINDS).map(([k, v]) => el("button", { class: k === kind ? "on" : "", onclick: () => { kind = k; drawDetail(); drawChart(); } }, v.label)));
-    const rows = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us"];
+    const rows = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us"].filter((k) => k !== "cond_us" || (t.summary && t.summary.cond_us && t.summary.cond_us.avg != null));
     $("d-summary").hidden = !t.summary;
     $("d-summary").replaceChildren(el("tr", {}, el("th", {}, "항목"), el("th", {}, "평균"), el("th", {}, "최소"), el("th", {}, "최대")),
       ...rows.map((k) => { const q = s[k] || {}; return el("tr", {}, el("td", {}, `${Q[k].name} (${unitOf(k)})`), el("td", {}, qtext(k, q.avg)), el("td", {}, qtext(k, q.min)), el("td", {}, qtext(k, q.max))); }));

@@ -21,12 +21,13 @@ def write_config(tmp_path, data_dir) -> Path:
 
 
 def test_main_runs_and_logs_sim_values(tmp_path, caplog, monkeypatch):
-    monkeypatch.setenv("FLOWRIG_SIM_NO_RESPONSE", "CT1")
+    monkeypatch.setenv("FLOWRIG_SIM_NO_RESPONSE", "FT1")
     config = write_config(tmp_path, tmp_path / "data")
     with caplog.at_level("INFO"):
         assert main(["--config", str(config), "--duration", "1.2", "--verbose"]) == 0
-    assert "전단 2." in caplog.text and "유량 " in caplog.text and "수온 22." in caplog.text
-    assert "전도도 -- µS/cm" in caplog.text and "CT1=무응답" in caplog.text
+    assert "전단 2." in caplog.text and "수온 22." in caplog.text
+    assert "유량 -- L/min" in caplog.text and "FT1=무응답" in caplog.text
+    assert "전도도" not in caplog.text  # 예시 설정에는 전도도가 없다
     assert "수집 종료:" in caplog.text
     assert (tmp_path / "data" / "flowrig.db").exists()
 

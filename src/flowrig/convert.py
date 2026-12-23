@@ -127,6 +127,8 @@ def describe_status(bits: int) -> str:
 def status_bits(channels: dict[str, ChannelReading], temps: dict[str, float | None]) -> int:
     bits = 0
     for i, key in enumerate(CHANNEL_KEYS):
+        if key not in channels:
+            continue
         shift = _STATE_SHIFT.get(channels[key].state)
         if shift is not None:
             bits |= 1 << (shift + i)

@@ -26,7 +26,7 @@ def test_example_loads_with_spec_defaults():
     assert cfg.modbus_ai.raw_per_mA == 249
     assert cfg.modbus_ai.reads_per_sample == 5
     assert cfg.modbus_ai.register_address == 0
-    assert [c.unit_id for c in cfg.channels.values()] == [1, 2, 3, 4]
+    assert [c.unit_id for c in cfg.channels.values()] == [1, 2, 3]
     assert cfg.channels["FT1"].max == 25
     assert cfg.temperature["TT2"].w1_id == "28-000000000002"
     assert cfg.alarms.wire_break_mA == 3.6
@@ -55,7 +55,11 @@ def test_omitted_sections_get_defaults():
         (lambda d: d["modbus_ai"].update(reads_per_sample=0), "1 이상이어야 합니다"),
         (lambda d: d["sim"].update(wire_break=["PT9"]), "PT9"),
         (lambda d: d["display"].update(pressure_unit="psi"), "display.pressure_unit"),
-        (lambda d: d["channels"].pop("CT1"), "channels에는 PT1, PT2, FT1, CT1"),
+        (lambda d: d["channels"].pop("FT1"), "channels에는 PT1, PT2, FT1가 있어야"),
+        (
+            lambda d: d["channels"].update(XT1=dict(d["channels"]["PT1"], unit_id=9)),
+            "CT1(전도도)만",
+        ),
         (lambda d: d["temperature"].pop("TT2"), "temperature에는 TT1, TT2"),
         (lambda d: d["channels"]["PT1"].update(unit="psi"), "channels.PT1.unit"),
     ],
@@ -120,7 +124,7 @@ def test_sim_env_overrides():
     out = apply_sim_env(
         cfg,
         {
-            "FLOWRIG_SIM_WIRE_BREAK": "PT1, CT1",
+            "FLOWRIG_SIM_WIRE_BREAK": "PT1, FT1",
             "FLOWRIG_SIM_OVER_RANGE": "PT2",
             "FLOWRIG_SIM_NO_RESPONSE": "FT1",
             "FLOWRIG_SIM_TEMP_NO_RESPONSE": "TT2",
@@ -129,7 +133,7 @@ def test_sim_env_overrides():
             "FLOWRIG_SIM_DP_HIGH": "0",
         },
     )
-    assert out.sim.wire_break == ["PT1", "CT1"]
+    assert out.sim.wire_break == ["PT1", "FT1"]
     assert out.sim.over_range == ["PT2"]
     assert out.sim.no_response == ["FT1"]
     assert out.sim.temp_no_response == ["TT2"]

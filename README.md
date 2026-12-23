@@ -60,7 +60,7 @@ python -m flowrig
 출력 예 (`--verbose`이면 끝에 채널별 전류가 붙는다. 빈 값은 `--`):
 
 ```
-전단 2.501 후단 2.300 차압 0.201 bar | 유량 8.06 L/min 적산 0.13 L | 수온 22.0/22.4 ℃ | 전도도 250 µS/cm | mA PT1=8.08 PT2=7.75 FT1=9.16 CT1=8.00
+전단 2.501 후단 2.300 차압 0.201 bar | 유량 8.06 L/min 적산 0.13 L | 수온 22.0/22.4 ℃ | mA PT1=8.08 PT2=7.75 FT1=9.16
 ```
 
 끝낼 때 주기 수와 주기 시작 오차의 최댓값을 한 줄로 알려 준다.
@@ -91,7 +91,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 
 ## 수집과 환산
 
-- 주기(기본 1초)마다 모듈 4개를 차례로 읽는다. 모듈마다 `reads_per_sample`회 읽어 평균하고,
+- 주기(기본 1초)마다 모듈(압력 2, 유량 1)을 차례로 읽는다. 모듈마다 `reads_per_sample`회 읽어 평균하고,
   모듈 읽기 전체가 주기의 70%를 넘지 않도록 채널별 시간 예산을 넘기면 읽은 만큼만 평균한다
 - 읽기에 실패하면 그 주기 안에서 한 번 다시 시도한다. 연속 실패 중인 모듈은 주기마다 한 번만 시도한다.
   모듈 하나가 실패해도 나머지는 계속 읽는다
@@ -190,7 +190,7 @@ LANG=C.UTF-8 node tests/e2e/screen_flow.js
 | 항목 | 기본값 | 설명 |
 |---|---|---|
 | `mode` | `real` | `real`은 실제 장치, `sim`은 모의 모드 |
-| `channels`, `temperature` | | 태그는 `PT1`·`PT2`·`FT1`·`CT1`, `TT1`·`TT2`로 고정(더하거나 뺄 수 없음) |
+| `channels`, `temperature` | | 태그는 `PT1`·`PT2`·`FT1`, `TT1`·`TT2`로 고정. 전도도를 잴 때만 `CT1`을 더한다(없으면 화면·경보·CSV에 나오지 않음) |
 | `data_dir` | `/var/lib/flowrig` | 데이터 위치(`flowrig.db`, `export/`). 예시 설정은 `./data` |
 | `sample_interval_s` | 1.0 | 수집 주기(초) |
 | `serial.port` | | USB-RS485 컨버터 경로. `/dev/serial/by-id/...` 고정 경로를 쓴다 |

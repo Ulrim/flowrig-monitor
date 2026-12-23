@@ -28,8 +28,9 @@ channels:
         cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
   FT1: {name: 유량, unit_id: 3, min: 0, max: 25, unit: L/min,
         cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
-  CT1: {name: 전도도, unit_id: 4, min: 0, max: 1000, unit: uS/cm,
-        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+  # 전도도를 잴 때만 아래 두 줄의 #을 지운다 (모듈 하나가 더 필요하다)
+  # CT1: {name: 전도도, unit_id: 4, min: 0, max: 1000, unit: uS/cm,
+  #       cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
 
 temperature:
   TT1: {name: 수온(필터 입구), w1_id: "28-000000000001", offset: 0.0}

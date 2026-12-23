@@ -19,7 +19,6 @@ from flowrig.alarm import AlarmEngine, build_conditions
 from flowrig.cloud import CloudSync
 from flowrig.collector import Collector, Sample, TemperaturePoller
 from flowrig.config import (
-    CHANNEL_KEYS,
     PRESSURE_KEYS,
     TEMPERATURE_KEYS,
     Config,
@@ -144,7 +143,9 @@ class Runtime:
                 self.config,
                 sample,
                 test_running=test_id is not None,
-                comm_failing_s={k: self.collector.failing_for_s(k) for k in CHANNEL_KEYS},
+                comm_failing_s={
+                    k: self.collector.failing_for_s(k) for k in self.config.channel_keys
+                },
                 temp_silent_s={k: self._temp_silent_s(k) for k in TEMPERATURE_KEYS},
             )
             self.alarms.update(conditions, test_id)
@@ -364,9 +365,9 @@ class Runtime:
         with self._lock:
             sample = self._recent[-1] if self._recent else None
         modules = []
-        for key in CHANNEL_KEYS:
+        for key in self.config.channel_keys:
             ch, st = self.config.channels[key], self.collector.stats[key]
-            reading = sample.channels[key] if sample else None
+            reading = sample.channels.get(key) if sample else None
             modules.append(
                 {
                     "key": key,

@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from flowrig.collector import Sample
-from flowrig.config import CHANNEL_KEYS, TEMPERATURE_KEYS, Config
+from flowrig.config import TEMPERATURE_KEYS, Config
 from flowrig.convert import ChannelState
 from flowrig.storage import Storage, now_iso
 
@@ -67,7 +67,7 @@ def build_conditions(
 ) -> list[Condition]:
     """이번 주기의 모든 경보 조건."""
     a = config.alarms
-    name = {k: config.channels[k].name for k in CHANNEL_KEYS}
+    name = {k: config.channels[k].name for k in config.channel_keys}
     tname = {k: config.temperature[k].name for k in TEMPERATURE_KEYS}
     out: list[Condition] = []
 
@@ -109,7 +109,9 @@ def build_conditions(
             a.p_in_high_bar,
         )
     )
-    for key in CHANNEL_KEYS:
+    for key in config.channel_keys:
+        if key not in sample.channels:
+            continue
         r = sample.channels[key]
         out.append(
             Condition(

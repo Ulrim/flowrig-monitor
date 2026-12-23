@@ -195,7 +195,7 @@ class Storage:
                     ch["PT1"].ma,
                     ch["PT2"].ma,
                     ch["FT1"].ma,
-                    ch["CT1"].ma,
+                    ch["CT1"].ma if "CT1" in ch else None,
                     sample.status,
                 ),
             )
@@ -403,11 +403,18 @@ class Storage:
         started = datetime.fromisoformat(test.started_at)
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\r\n")
-        writer.writerow(CSV_HEADER)
+        # 전도도를 재지 않은 시험이면 그 열을 통째로 뺀다
+        with self._lock:
+            has_cond = self._db.execute(
+                "SELECT 1 FROM samples WHERE test_id = ? AND cond_us IS NOT NULL LIMIT 1",
+                (test_id,),
+            ).fetchone()
+        columns = [c for c in _CSV_COLUMNS if has_cond or c[0] != "cond_us"]
+        writer.writerow([t for t in CSV_HEADER if has_cond or not t.startswith("전도도")])
         for row in self.iter_samples(test_id=test_id):
             ts = datetime.fromisoformat(row["ts"])
             values = [
-                "" if row[col] is None else f"{row[col]:.{digits}f}" for col, digits in _CSV_COLUMNS
+                "" if row[col] is None else f"{row[col]:.{digits}f}" for col, digits in columns
             ]
             writer.writerow(
                 [

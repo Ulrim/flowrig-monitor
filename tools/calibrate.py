@@ -62,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
     if config is None:
         print("설정 파일을 찾지 못했습니다. --config로 지정하세요.")
         return 2
+    if args.channel not in config.channels:
+        print(f"{args.channel} 채널은 설정 파일에 없습니다.")
+        return 2
     ch = config.channels[args.channel]
     print(f"설정 파일: {path}")
     print(f"채널 {args.channel} {ch.name} (국번 {ch.unit_id})")

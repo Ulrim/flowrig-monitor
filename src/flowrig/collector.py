@@ -151,7 +151,7 @@ class Collector:
     timing: TimingStats = field(init=False, default_factory=TimingStats)
 
     def __post_init__(self) -> None:
-        self.stats = {key: ModuleStats() for key in CHANNEL_KEYS}
+        self.stats = {key: ModuleStats() for key in CHANNEL_KEYS}  # 안 쓰는 채널은 0으로 남는다
         self._subscribers: list[Callable[[Sample], None]] = []
         self._total_l = 0.0
         self._total_lock = threading.Lock()
@@ -213,13 +213,14 @@ class Collector:
         return convert_channel(sum(raws) / len(raws), ch, self.config.modbus_ai, self.config.alarms)
 
     def run_cycle(self) -> Sample:
-        """모듈 4개를 차례로 읽고 Sample을 만든다. 하나가 실패해도 나머지는 계속 읽는다."""
+        """모듈을 차례로 읽고 Sample을 만든다. 하나가 실패해도 나머지는 계속 읽는다."""
         cfg = self.config
         began = self.clock()
         budget = cfg.sample_interval_s * READ_BUDGET_RATIO
         readings: dict[str, ChannelReading] = {}
-        for i, key in enumerate(CHANNEL_KEYS):
-            deadline = began + budget * (i + 1) / len(CHANNEL_KEYS)
+        keys = cfg.channel_keys
+        for i, key in enumerate(keys):
+            deadline = began + budget * (i + 1) / len(keys)
             readings[key] = self._read_channel(key, deadline)
 
         def pressure(key: str) -> float | None:
@@ -243,7 +244,7 @@ class Collector:
             p_out_bar=p_out,
             dp_bar=differential(p_in, p_out),
             flow_lpm=flow,
-            cond_us=readings["CT1"].value,
+            cond_us=readings["CT1"].value if "CT1" in readings else None,
             temp_in_c=temps["TT1"],
             temp_tank_c=temps["TT2"],
             total_l=total_l,

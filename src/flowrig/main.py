@@ -18,7 +18,6 @@ from flowrig import __version__
 from flowrig.api import create_app, lan_addresses
 from flowrig.collector import Sample
 from flowrig.config import (
-    CHANNEL_KEYS,
     ConfigError,
     apply_sim_env,
     find_config_path,
@@ -48,18 +47,19 @@ def format_sample(sample: Sample, with_current: bool = False) -> str:
     line = (
         f"전단 {_num(s.p_in_bar, 3)} 후단 {_num(s.p_out_bar, 3)} 차압 {_num(s.dp_bar, 3)} bar | "
         f"유량 {_num(s.flow_lpm, 2)} L/min 적산 {s.total_l:.2f} L | "
-        f"수온 {_num(s.temp_in_c, 1)}/{_num(s.temp_tank_c, 1)} ℃ | "
-        f"전도도 {_num(s.cond_us, 0)} µS/cm"
+        f"수온 {_num(s.temp_in_c, 1)}/{_num(s.temp_tank_c, 1)} ℃"
     )
+    if "CT1" in s.channels:
+        line += f" | 전도도 {_num(s.cond_us, 0)} µS/cm"
     faults = [
         f"{key}={_STATE_TEXT[s.channels[key].state]}"
-        for key in CHANNEL_KEYS
+        for key in s.channels
         if s.channels[key].state in _STATE_TEXT
     ]
     if faults:
         line += " | " + " ".join(faults)
     if with_current:
-        line += " | mA " + " ".join(f"{key}={_num(s.channels[key].ma, 2)}" for key in CHANNEL_KEYS)
+        line += " | mA " + " ".join(f"{key}={_num(s.channels[key].ma, 2)}" for key in s.channels)
     return line
 
 

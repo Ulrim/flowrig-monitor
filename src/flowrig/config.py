@@ -19,6 +19,8 @@ SIM_FLAG_SWITCHES = ("temp_spike", "flow_low", "dp_high", "p_in_high")
 
 # 저장 형식(9절)이 이 태그들에 맞춰져 있으므로 채널 구성은 고정이다
 CHANNEL_KEYS = ("PT1", "PT2", "FT1", "CT1")
+# CT1(전도도)은 선택이다. channels에서 빼면 읽지 않고 화면·경보에도 나오지 않는다
+REQUIRED_CHANNEL_KEYS = ("PT1", "PT2", "FT1")
 TEMPERATURE_KEYS = ("TT1", "TT2")
 PRESSURE_KEYS = ("PT1", "PT2")
 PRESSURE_UNITS = ("bar", "kgf/cm2", "kPa")
@@ -162,13 +164,23 @@ class Config(_Model):
         return self.data_dir / "flowrig.db"
 
     @property
+    def channel_keys(self) -> tuple[str, ...]:
+        """쓰는 채널. 순서는 CHANNEL_KEYS를 따른다."""
+        return tuple(k for k in CHANNEL_KEYS if k in self.channels)
+
+    @property
     def export_dir(self) -> Path:
         return self.data_dir / "export"
 
     @model_validator(mode="after")
     def _check_cross_references(self) -> Config:
-        if set(self.channels) != set(CHANNEL_KEYS):
-            raise ValueError(f"channels에는 {', '.join(CHANNEL_KEYS)}가 정확히 있어야 합니다")
+        missing = [k for k in REQUIRED_CHANNEL_KEYS if k not in self.channels]
+        unknown = [k for k in self.channels if k not in CHANNEL_KEYS]
+        if missing or unknown:
+            raise ValueError(
+                f"channels에는 {', '.join(REQUIRED_CHANNEL_KEYS)}가 있어야 하고, "
+                "그 밖에는 CT1(전도도)만 더할 수 있습니다"
+            )
         if set(self.temperature) != set(TEMPERATURE_KEYS):
             raise ValueError(
                 f"temperature에는 {', '.join(TEMPERATURE_KEYS)}가 정확히 있어야 합니다"

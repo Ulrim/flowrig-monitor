@@ -105,6 +105,8 @@
     cond_us: ["WIRE_BREAK_CT1", "OVER_RANGE_CT1", "COMM_CT1"],
     total_l: [],
   };
+  // 전도도(CT1)는 설정에 있을 때만 보인다
+  const hasCond = () => !!(state.live && state.live.channels && state.live.channels.CT1);
   const CARD_CHANNEL = { p_in_bar: "PT1", p_out_bar: "PT2", flow_lpm: "FT1", cond_us: "CT1" };
   const STATE_TEXT = { wire_break: "단선", over_range: "범위 초과", no_response: "무응답", ok: "" };
   const STATUS_TEXT = { running: "진행 중", done: "완료", aborted: "중단", interrupted: "중단됨" };
@@ -263,10 +265,11 @@
       const c = mon.cards[key];
       c.value.textContent = v ? qtext(key, v[key]) : "--";
       c.unit.textContent = QUANT[key].unit();
+      if (key === "cond_us") c.card.hidden = !hasCond();
       c.card.classList.toggle("alarm", CARD_ALARMS[key].some((code) => active.has(code)));
       if (c.st) {
         const ch = CARD_CHANNEL[key];
-        const chState = ch && state.live && state.live.channels && !isStale() ? state.live.channels[ch].state : "ok";
+        const chState = ch && state.live && state.live.channels && !isStale() ? (state.live.channels[ch] || {}).state : "ok";
         c.st.textContent = STATE_TEXT[chState] || "";
       }
     }
@@ -340,7 +343,8 @@
   }
 
   function summaryTable(summary) {
-    const rows = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us"];
+    const condUsed = hasCond() || !!(summary && summary.cond_us && summary.cond_us.avg != null);
+    const rows = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us"].filter((k) => k !== "cond_us" || condUsed);
     return h("table", { class: "sumtable" },
       h("thead", {}, h("tr", {}, h("th", {}, "항목"), h("th", {}, "평균"), h("th", {}, "최소"), h("th", {}, "최대"))),
       h("tbody", {}, rows.map((k) => {
@@ -622,7 +626,7 @@
       h("div", { class: "title" }, "채널 범위·표시 단위"),
       h("table", { class: "settable" },
         h("thead", {}, h("tr", {}, h("th", {}, "채널"), h("th", {}, "국번"), h("th", {}, "4 mA일 때 값"), h("th", {}, "20 mA일 때 값"), h("th", {}, "단위"))),
-        h("tbody", {}, CH_KEYS.map((k) => {
+        h("tbody", {}, CH_KEYS.filter((k) => c.channels[k]).map((k) => {
           const ch = c.channels[k];
           return h("tr", {}, h("td", {}, `${k} ${ch.name}`), h("td", {}, ch.unit_id),
             h("td", {}, numField(`${ch.name} — 4 mA일 때 값`, () => ch.min, (v) => { ch.min = v; }, { unit: UNIT_TEXT[ch.unit] || ch.unit })),
@@ -655,7 +659,7 @@
     const cal = st.cal;
     const ch = st.draft.channels[cal.channel];
     const liveVal = h("span", { class: "num" }, "--");
-    const seg = h("div", { class: "seg" }, CH_KEYS.map((k) => h("button", { class: cal.channel === k ? "on" : "", onclick: () => { st.cal = { channel: k, m4: null, m20: null }; buildSettings(); } }, `${k} ${st.draft.channels[k].name}`)));
+    const seg = h("div", { class: "seg" }, CH_KEYS.filter((k) => st.draft.channels[k]).map((k) => h("button", { class: cal.channel === k ? "on" : "", onclick: () => { st.cal = { channel: k, m4: null, m20: null }; buildSettings(); } }, `${k} ${st.draft.channels[k].name}`)));
     const capture = async (which) => {
       try {
         const m = await api.get(`/api/calibration/measure?channel=${cal.channel}`);
