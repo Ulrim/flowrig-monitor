@@ -11,7 +11,7 @@ h1 { font-size: 26px; margin: 12vh 0 8px; } h2 { font-size: 19px; margin: 22px 0
 #code-input { flex: 1; min-width: 0; font: 700 26px/1 ui-monospace, monospace; letter-spacing: 3px; text-align: center; text-transform: uppercase; padding: 14px 8px; border-radius: 10px; border: 2px solid var(--line); background: #0b1015; color: var(--text); }
 #code-input:focus { outline: none; border-color: var(--accent); }
 button { font: inherit; font-weight: 600; color: #04121f; background: var(--accent); border: 0; border-radius: 10px; padding: 12px 20px; cursor: pointer; }
-button.ghost { background: var(--panel2); color: var(--text); border: 1px solid var(--line); padding: 8px 14px; }
+button.ghost { white-space: nowrap; background: var(--panel2); color: var(--text); border: 1px solid var(--line); padding: 8px 14px; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
 .badge { display: inline-block; padding: 1px 10px; border-radius: 12px; font-size: 14px; font-weight: 600; background: var(--panel2); color: var(--muted); }
 .badge.ok { background: #143d2c; color: var(--green); } .badge.bad { background: #4a1518; color: var(--red); } .badge.warn { background: #4a3a12; color: var(--amber); }
@@ -28,7 +28,9 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 #detail { margin-top: 12px; } .dhead { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 10px 0; }
 .seg button { background: var(--panel2); color: var(--muted); border-radius: 0; padding: 8px 16px; } .seg button.on { background: #1d4f80; color: #fff; }
-#d-chart { width: 100%; height: 300px; }
+#d-chart { width: 100%; min-height: 300px; }
 table { width: 100%; border-collapse: collapse; margin-top: 10px; } td, th { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; } td:first-child, th:first-child { text-align: left; } th { color: var(--muted); font-weight: 500; font-size: 14px; }
 .foot { font-size: 14px; margin-top: 18px; }
 .u-legend { color: var(--text); font-size: 13px; }
+
+#demo-bar { margin-bottom: 12px; padding: 10px 14px; border-radius: 10px; background: #4a3a12; color: var(--amber); font-weight: 600; }
