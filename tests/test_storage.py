@@ -158,9 +158,9 @@ def test_csv_content(store):
     rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
     assert tuple(rows[0]) == CSV_HEADER
     assert rows[0][0] == "시각" and rows[0][7] == "수온-필터 입구(℃)" and rows[0][10] == "상태"
-    assert rows[1] == ["2026-12-21 09:30:00", "0.0", "2.500", "2.300", "0.200", "8.00", "0.00",
+    assert rows[1] == ["2026-12-21 09:30:00", "0", "2.500", "2.300", "0.200", "8.00", "0.00",
                        "22.00", "22.40", "250.0", "정상"]  # fmt: skip
-    assert rows[2] == ["2026-12-21 09:31:01", "61.2", "", "2.300", "", "8.13", "8.26",
+    assert rows[2] == ["2026-12-21 09:31:01", "61", "", "2.300", "", "8.13", "8.26",
                        "22.00", "", "250.0", "PT1 단선; TT2 무응답"]  # fmt: skip
     assert len(rows) == 3
     assert b"\r\n" in data

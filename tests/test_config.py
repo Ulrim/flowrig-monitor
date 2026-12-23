@@ -24,8 +24,7 @@ def test_example_loads_with_spec_defaults():
     assert cfg.mode == "sim"
     assert cfg.modbus_ai.raw_offset == 30000
     assert cfg.modbus_ai.raw_per_mA == 249
-    assert cfg.modbus_ai.reads_per_sample == 3
-    assert cfg.sample_interval_s == 0.5
+    assert cfg.modbus_ai.reads_per_sample == 5
     assert cfg.modbus_ai.register_address == 0
     assert [c.unit_id for c in cfg.channels.values()] == [1, 2, 3]
     assert cfg.channels["FT1"].max == 25

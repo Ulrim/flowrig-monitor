@@ -147,7 +147,7 @@ class SimConfig(_Model):
 class Config(_Model):
     mode: Literal["real", "sim"] = "real"
     data_dir: Path = Path("/var/lib/flowrig")  # flowrig.db와 export/가 놓이는 곳
-    sample_interval_s: float = Field(0.5, gt=0)
+    sample_interval_s: float = Field(1.0, gt=0)
     serial: SerialConfig = Field(default_factory=SerialConfig)
     modbus_ai: ModbusAiConfig = Field(default_factory=ModbusAiConfig)
     channels: dict[str, ChannelConfig]
