@@ -23,6 +23,7 @@ from flowrig.config import CHANNEL_KEYS, Config, ConfigError, parse_config
 from flowrig.network import NetworkError
 from flowrig.runtime import RequestError, Runtime, test_dict
 from flowrig.storage import NotFoundError, StorageError, csv_filename, to_iso
+from flowrig.update import UpdateError, read_status, read_version, start_update
 
 log = logging.getLogger(__name__)
 
@@ -394,6 +395,24 @@ def create_app(rt: Runtime, manage_runtime: bool = True) -> FastAPI:
             raise HTTPException(501, "이 실행 방식에서는 다시 시작할 수 없습니다.")
         restart()
         return {"restarting": True}
+
+    @app.get("/api/system/update", summary="프로그램 판과 마지막 갱신 결과", tags=["설정"])
+    def get_update() -> dict[str, Any]:
+        return {
+            **read_version(),
+            "auto": rt.file_config.update.auto,
+            "status": read_status(rt.config.data_dir),
+        }
+
+    @app.post("/api/system/update", summary="지금 갱신 (시험 중에는 거부)", tags=["설정"])
+    def post_update() -> dict[str, Any]:
+        if rt.recorder.current_test_id is not None:
+            raise HTTPException(409, "시험 중에는 갱신할 수 없습니다. 시험을 종료한 뒤 하세요.")
+        try:
+            getattr(app.state, "start_update", start_update)()
+        except UpdateError as exc:
+            raise HTTPException(501, str(exc)) from exc
+        return {"started": True}
 
     # 화면 파일. API 경로 뒤에 둬야 /api/..., /docs가 먼저 잡힌다
     if STATIC_DIR.is_dir():

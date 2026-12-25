@@ -30,6 +30,7 @@ from flowrig.drivers.base import AnalogInputDriver, TemperatureDriver
 from flowrig.network import Network
 from flowrig.recorder import Recorder
 from flowrig.storage import Storage, Test, to_iso
+from flowrig.update import read_version
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,7 @@ class Runtime:
         self._started_mono = clock()
         self.ai, self.temp_driver = drivers or create_drivers(self.config, clock)
         self.poller = TemperaturePoller(self.config, self.temp_driver, clock=clock)
+        self.build = read_version()["commit"]
         self.collector = Collector(self.config, self.ai, self.poller, clock=clock)
         self.recorder = Recorder(self.config, storage, self.collector, clock=clock)
         self.alarms = AlarmEngine(storage, clock=clock)
@@ -177,6 +179,7 @@ class Runtime:
         cfg = self.config
         data: dict[str, Any] = {
             "mode": cfg.mode,
+            "build": self.build,  # 화면이 갱신을 알아채고 새로 읽는 데 쓴다
             "pressure_unit": cfg.display.pressure_unit,
             "test": self._test_info(),
             "interrupted": test_dict(self.recorder.interrupted),

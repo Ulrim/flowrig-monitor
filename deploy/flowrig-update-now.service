@@ -1,0 +1,8 @@
+# 화면의 "지금 갱신"이 실행한다 (자동 갱신이 꺼져 있어도 갱신한다)
+[Unit]
+Description=flowrig 프로그램 지금 갱신
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/flowrig/deploy/update.sh --force

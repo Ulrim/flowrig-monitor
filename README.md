@@ -206,6 +206,7 @@ LANG=C.UTF-8 node tests/e2e/screen_flow.js
 | `channels.<태그>.zero` | 0.0 | 영점 보정값(물리량에 더함) |
 | `temperature.<태그>.w1_id` | | DS18B20 고유번호(`28-...`) |
 | `temperature.<태그>.offset` | 0.0 | 수온 보정값(℃) |
+| `update.auto` | `true` | 새 판이 나오면 스스로 설치한다(시험 중에는 미루고, 실패하면 되돌린다) |
 | `display.pressure_unit` | `kgf/cm2` | 압력 표시 단위: `kgf/cm2`, `bar`, `kPa`. 화면, 경보 기준 화면, CSV에 함께 적용된다 |
 | `alarms.temp_high_c` | 40.0 | 수온 높음 경보 기준(℃) |
 | `alarms.flow_low_lpm` | 1.0 | 유량 낮음 경보 기준(L/min), 시험 중에만 판정 |

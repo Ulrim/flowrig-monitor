@@ -1,0 +1,10 @@
+# 프로그램 자동 갱신 (flowrig-update.timer가 실행한다)
+[Unit]
+Description=flowrig 프로그램 자동 갱신
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/flowrig/deploy/update.sh
+Nice=10

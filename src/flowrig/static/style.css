@@ -131,7 +131,7 @@ tbody tr { border-top: 1px solid var(--line); }
 /* 설정 */
 #page-settings { gap: 12px; }
 .smenu { width: 210px; flex: none; display: flex; flex-direction: column; gap: 6px; }
-.smenu button { height: 60px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 20px; font-weight: 600; color: var(--muted); }
+.smenu button { flex: 1; min-height: 56px; max-height: 60px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); font-size: 20px; font-weight: 600; color: var(--muted); }
 .smenu button.on { background: var(--accent-dim); color: #fff; border-color: var(--accent); }
 .spane { flex: 1; min-width: 0; padding: 16px 22px; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
 .spane .foot { margin-top: auto; display: flex; justify-content: space-between; align-items: center; gap: 16px; }

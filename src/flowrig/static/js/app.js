@@ -570,7 +570,7 @@
   }
 
   // ---------- 설정 ----------
-  const PANES = [["channels", "채널·단위"], ["alarms", "경보 기준"], ["current", "전류 보정"], ["zero", "영점 맞춤"], ["comm", "통신 점검"], ["temp", "수온 센서"], ["wifi", "망 연결"], ["cloud", "외부 저장"], ["net", "다른 기기 접속"]];
+  const PANES = [["channels", "채널·단위"], ["alarms", "경보 기준"], ["current", "전류 보정"], ["zero", "영점 맞춤"], ["comm", "통신 점검"], ["temp", "수온 센서"], ["wifi", "망 연결"], ["cloud", "외부 저장"], ["net", "다른 기기 접속"], ["update", "프로그램 갱신"]];
   let paneTimer = null;
   const CH_KEYS = ["PT1", "PT2", "FT1", "CT1"];
   const UNIT_TEXT = { "kgf/cm2": "kgf/cm²", "uS/cm": "µS/cm" };
@@ -614,7 +614,7 @@
       try { await loadConfig(); } catch (e) { pane.append(h("div", { class: "muted" }, "설정을 불러오지 못했습니다")); return; }
     }
     if (state.page !== "settings") return;
-    ({ channels: paneChannels, alarms: paneAlarms, current: paneCurrent, zero: paneZero, comm: paneComm, temp: paneTemp, net: paneNet, wifi: paneWifi, cloud: paneCloud })[st.pane](pane);
+    ({ channels: paneChannels, alarms: paneAlarms, current: paneCurrent, zero: paneZero, comm: paneComm, temp: paneTemp, net: paneNet, wifi: paneWifi, cloud: paneCloud, update: paneUpdate })[st.pane](pane);
   }
 
   const reloadButton = () => h("button", { class: "btn", onclick: async () => { state.settings.draft = null; await buildSettings(); toast("저장된 설정으로 되돌렸습니다"); } }, "되돌리기");
@@ -922,6 +922,59 @@
       pending ? h("button", { class: "btn primary", onclick: restart }, "지금 다시 시작") : h("span")));
   }
 
+  // ---------- 설정 > 프로그램 갱신 ----------
+  const UPDATE_RESULT = { up_to_date: ["최신", "ok"], updated: ["갱신함", "ok"], available: ["새 판 있음", "warn"], running: ["갱신 중", "warn"], failed: ["실패", "bad"], rolled_back: ["되돌림", "bad"] };
+  async function paneUpdate(pane) {
+    const mine = () => state.page === "settings" && state.settings.pane === "update";
+    const verText = (u) => (u.commit ? `${u.commit.slice(0, 7)}${u.installed_at ? ` · ${u.installed_at.slice(0, 16).replace("T", " ")} 설치` : ""}` : "알 수 없음 (개발 실행)");
+    const version = h("span", { class: "num" }, "--");
+    const badge = h("span", { class: "badge" }, "--");
+    const message = h("div", { class: "note" });
+    const seg = h("div", { class: "seg" });
+    const setAuto = async (on) => {
+      const ok = await Keyboard.confirmDialog({
+        message: on ? "자동 갱신을 켤까요?" : "자동 갱신을 끌까요?",
+        sub: on ? "새 판이 나오면 스스로 설치합니다. 시험 중에는 설치하지 않습니다." : "새 판이 나와도 설치하지 않습니다. 이 화면의 「지금 갱신」으로만 설치합니다.",
+        ok: on ? "켜기" : "끄기",
+      });
+      if (!ok) return;
+      try {
+        const cfg = await api.get("/api/config");
+        cfg.update = { auto: on };
+        await api.put("/api/config", cfg);
+        state.settings.draft = null;
+        tick();
+      } catch (e) { fail(e); }
+    };
+    const runNow = async () => {
+      const ok = await Keyboard.confirmDialog({ message: "지금 새 판을 확인하고 설치할까요?", sub: "새 판이 있으면 프로그램이 다시 시작됩니다. 1~2분 걸리고, 그동안 값이 기록되지 않습니다.", ok: "지금 갱신" });
+      if (!ok) return;
+      try { await api.post("/api/system/update"); toast("갱신을 시작했습니다"); } catch (e) { fail(e); }
+    };
+    const tick = async () => {
+      let u;
+      try { u = await api.get("/api/system/update"); } catch (e) { return; }
+      if (!mine()) return;
+      version.textContent = verText(u);
+      const s = u.status;
+      const [text, cls] = (s && UPDATE_RESULT[s.result]) || ["아직 확인 안 함", ""];
+      badge.textContent = text;
+      badge.className = "badge " + cls;
+      message.textContent = s ? `${s.message} (${s.checked_at.slice(0, 16).replace("T", " ")} 확인)` : "켠 뒤 10분쯤 지나면 처음 확인합니다.";
+      seg.replaceChildren(h("button", { class: u.auto ? "" : "on", onclick: () => u.auto && setAuto(false) }, "끔"), h("button", { class: u.auto ? "on" : "", onclick: () => u.auto || setAuto(true) }, "켬"));
+    };
+    pane.append(
+      h("div", { class: "title" }, "프로그램 갱신"),
+      h("div", { class: "note" }, "인터넷에 연결되어 있으면 6시간마다 새 판이 있는지 확인합니다. 시험 중에는 설치하지 않고, 설치한 뒤 프로그램이 응답하지 않으면 이전 판으로 되돌립니다. 설정과 데이터는 그대로 남습니다."),
+      h("div", { class: "setrow" }, h("span", {}, "지금 판"), version),
+      h("div", { class: "setrow" }, h("span", {}, "자동 갱신"), seg),
+      h("div", { class: "setrow" }, h("span", {}, "마지막 확인"), badge),
+      message,
+      h("div", { class: "foot" }, h("span"), h("button", { class: "btn primary", onclick: runNow }, "지금 갱신")));
+    await tick();
+    if (mine()) paneTimer = setInterval(tick, 3000);
+  }
+
   function paneTemp(pane) {
     const st = state.settings;
     const cfgTemp = st.draft.temperature;
@@ -1021,6 +1074,9 @@
     ws.onmessage = (ev) => {
       const prevUnit = state.live && state.live.pressure_unit;
       state.live = JSON.parse(ev.data);
+      // 프로그램이 새 판으로 바뀌었으면 화면 파일도 새로 읽는다
+      if (state.build !== undefined && state.live.build !== state.build) { location.reload(); return; }
+      state.build = state.live.build;
       state.lastMsgAt = Date.now();
       pushLive(state.live);
       if (prevUnit && prevUnit !== state.live.pressure_unit) { if (state.page === "history") buildHistory(); if (state.page === "test") buildTest(); drawMonitorHead(); }

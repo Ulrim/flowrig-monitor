@@ -64,6 +64,9 @@ cloud:                  # 외부 저장소(Supabase)로 올리기. 화면의 설
   push_interval_s: 5    # 올리는 간격(초)
   viewer_url: "https://flowrig-monitor-viewer.vercel.app/"  # 외부에서 보는 웹 화면 주소(안내용)
 
+update:
+  auto: true            # 새 판이 나오면 스스로 설치한다. 시험 중에는 미루고, 실패하면 이전 판으로 되돌린다
+
 sim:                    # 모의 모드 오류 재현 스위치 (mode: sim 일 때만 쓰임)
   wire_break: []        # 단선으로 만들 채널. 예: [PT1]
   over_range: []        # 범위 초과로 만들 채널

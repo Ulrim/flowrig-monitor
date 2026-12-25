@@ -1,0 +1,11 @@
+# 켠 뒤 10분, 그 뒤로 6시간마다 새 판이 있는지 확인한다
+[Unit]
+Description=flowrig 프로그램 자동 갱신 주기
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

@@ -146,6 +146,10 @@ class SimConfig(_Model):
     read_delay_ms: float = Field(0.0, ge=0)  # 모듈 한 번 읽는 데 걸리는 시간 흉내
 
 
+class UpdateConfig(_Model):
+    auto: bool = True  # 새 판이 나오면 스스로 설치한다(시험 중에는 미룬다)
+
+
 class Config(_Model):
     mode: Literal["real", "sim"] = "real"
     data_dir: Path = Path("/var/lib/flowrig")  # flowrig.db와 export/가 놓이는 곳
@@ -159,6 +163,7 @@ class Config(_Model):
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     cloud: CloudConfig = Field(default_factory=CloudConfig)
+    update: UpdateConfig = Field(default_factory=UpdateConfig)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property

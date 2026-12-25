@@ -31,7 +31,7 @@ echo "== 1/8 필요한 꾸러미 설치"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 # 없으면 프로그램이 돌지 않는 것
-apt-get install -y -q python3 python3-venv python3-pip rsync curl util-linux
+apt-get install -y -q python3 python3-venv python3-pip rsync curl util-linux git
 # 있으면 좋은 것: 하나가 없어도 설치를 멈추지 않는다
 for pkg in fonts-noto-cjk fonts-nanum locales tzdata network-manager wlr-randr; do
     apt-get install -y -q "$pkg" || echo "   ※ $pkg 설치 실패 (건너뜁니다)"
@@ -53,6 +53,9 @@ rsync -a --delete \
     --exclude '.pytest_cache' --exclude '.ruff_cache' --exclude 'config/config.yaml' \
     "$SRC"/ "$APP"/
 chmod +x "$APP"/deploy/*.sh "$APP"/tools/*.py
+# 설치한 판을 적어 둔다 (자동 갱신이 새 판과 견준다)
+REV="$(git -c safe.directory='*' -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)"
+echo "$REV $(date -Iseconds)" > "$APP/VERSION"
 
 echo "== 3/8 파이썬 환경 (처음에는 인터넷이 필요하다)"
 [ -x "$APP/.venv/bin/python" ] || python3 -m venv "$APP/.venv"
@@ -85,6 +88,20 @@ polkit.addRule(function(action, subject) {
     }
 });
 POLKIT
+# 화면(설정 > 프로그램 갱신)의 "지금 갱신"이 갱신 서비스를 시작할 수 있게 한다
+cat > /etc/polkit-1/rules.d/50-flowrig-update.rules <<POLKIT
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        action.lookup("unit") == "flowrig-update-now.service" && subject.user == "$RUN_USER") {
+        return polkit.Result.YES;
+    }
+});
+POLKIT
+# 갱신을 받아 올 저장소 주소. root만 고칠 수 있게 둔다
+REPO_URL="$(git -c safe.directory='*' -C "$SRC" remote get-url origin 2>/dev/null || true)"
+case "$REPO_URL" in https://*) ;; *) REPO_URL="https://github.com/ulrim/flowrig-monitor.git" ;; esac
+[ -f "$ETC/update.conf" ] || echo "REPO=$REPO_URL" > "$ETC/update.conf"
+chown root:root "$ETC/update.conf" && chmod 644 "$ETC/update.conf"
 
 echo "== 5/8 한국어·시간대 (건너뛰려면 FLOWRIG_KOREAN=0)"
 if [ "${FLOWRIG_KOREAN:-1}" = 1 ]; then
@@ -115,9 +132,12 @@ fi
 
 echo "== 7/8 서비스 등록"
 sed "s/@USER@/$RUN_USER/g" "$APP/deploy/flowrig.service" > /etc/systemd/system/flowrig.service
+install -m 644 "$APP"/deploy/flowrig-update.service "$APP"/deploy/flowrig-update-now.service \
+    "$APP"/deploy/flowrig-update.timer /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable flowrig.service
 systemctl restart flowrig.service
+systemctl enable --now flowrig-update.timer || echo "   ※ 자동 갱신 주기 등록 실패"
 
 echo "== 8/8 전체화면 자동 실행"
 install -d -o "$RUN_USER" -g "$RUN_USER" "$RUN_HOME/.config/autostart"
