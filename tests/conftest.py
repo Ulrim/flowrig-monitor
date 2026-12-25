@@ -76,3 +76,25 @@ def _allow_test_client_host(monkeypatch):
     names = security.default_host_names
 
     monkeypatch.setattr(security, "default_host_names", lambda: names() | {"testserver"})
+
+
+@pytest.fixture(autouse=True)
+def _no_real_network(monkeypatch):
+    """시험이 실제 인터넷 저장소에 닿지 못하게 한다(이 컴퓨터 안의 주소만 허용).
+
+    설정의 cloud.url이 비어 있으면 내장 주소를 쓰므로, 시험에서 인터넷 저장을 켜기만 해도
+    실제 저장소에 가짜 장치가 등록된 적이 있다.
+    """
+    import urllib.error
+    import urllib.request
+    from urllib.parse import urlparse
+
+    real = urllib.request.urlopen
+
+    def guarded(request, *args, **kwargs):
+        url = request if isinstance(request, str) else request.full_url
+        if urlparse(url).hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise urllib.error.URLError(f"시험에서는 바깥 주소에 연결하지 않는다: {url}")
+        return real(request, *args, **kwargs)
+
+    monkeypatch.setattr(urllib.request, "urlopen", guarded)
