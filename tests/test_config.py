@@ -142,3 +142,69 @@ def test_sim_env_overrides():
         apply_sim_env(cfg, {"FLOWRIG_SIM_WIRE_BREAK": "XX1"})
     with pytest.raises(ConfigError, match="TT9"):
         apply_sim_env(cfg, {"FLOWRIG_SIM_TEMP_NO_RESPONSE": "TT9"})
+
+
+# --- 설치 수준 항목과 새 항목 --------------------------------------------------------------
+
+
+def test_new_keys_have_safe_defaults_and_old_files_still_load():
+    data = example_data()
+    del data["security"]
+    del data["server"]["allowed_hosts"]
+    cfg = parse_config(data)  # 이 항목들이 없는 예전 설정 파일
+    assert cfg.security.pin_hash == "" and cfg.server.allowed_hosts == []
+
+
+def test_install_level_changes_are_detected():
+    from flowrig.config import INSTALL_LEVEL_KEYS, install_level_changes, keep_install_level
+
+    old = parse_config(example_data())
+    assert install_level_changes(old, old.model_copy(deep=True)) == []
+    data = example_data()
+    data["alarms"]["temp_high_c"] = 50  # 작업자가 바꾸는 항목
+    data["server"]["lan_access"] = True
+    data["cloud"]["enabled"] = True
+    data["update"]["auto"] = False
+    assert install_level_changes(old, parse_config(data)) == []
+    data["mode"] = "real"
+    data["data_dir"] = "/somewhere/else"
+    data["serial"]["port"] = "/dev/ttyUSB9"
+    data["server"]["port"] = 9000
+    data["server"]["allowed_hosts"] = ["rig.lan"]
+    data["cloud"]["url"] = "https://other.example"
+    data["cloud"]["key"] = "k"
+    data["cloud"]["viewer_url"] = "https://viewer.example/"
+    data["security"]["pin_hash"] = "x"
+    data["sim"]["flow_low"] = True
+    new = parse_config(data)
+    assert install_level_changes(old, new) == list(INSTALL_LEVEL_KEYS)
+    merged = keep_install_level(old, new)
+    assert install_level_changes(old, merged) == []
+    assert merged.alarms.temp_high_c == 50 and merged.server.lan_access is True
+
+
+def test_calibration_changes_lists_what_moved():
+    from flowrig.config import calibration_changes
+
+    old = parse_config(example_data())
+    data = example_data()
+    data["channels"]["PT1"]["zero"] = 0.1
+    data["channels"]["FT1"]["max"] = 30
+    data["channels"]["FT1"]["name"] = "유량계"  # 이름은 측정값을 바꾸지 않는다
+    data["channels"]["CT1"] = {
+        "name": "전도도",
+        "unit_id": 4,
+        "min": 0,
+        "max": 1000,
+        "unit": "uS/cm",
+    }
+    assert calibration_changes(old, parse_config(data)) == ["CT1", "FT1.max", "PT1.zero"]
+
+
+def test_saved_config_roundtrips_with_new_keys(tmp_path):
+    cfg = parse_config(example_data())
+    cfg.security.pin_hash = "pbkdf2_sha256$1$00$00"
+    cfg.server.allowed_hosts = ["rig.lan"]
+    save_config(cfg, tmp_path / "config.yaml")
+    again = load_config(tmp_path / "config.yaml")
+    assert again == cfg

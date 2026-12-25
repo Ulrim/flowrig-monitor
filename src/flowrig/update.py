@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -15,6 +16,7 @@ from typing import Any
 
 UPDATE_UNIT = "flowrig-update-now.service"
 STATUS_FILE = "update_status.json"
+TAG_RE = re.compile(r"^v\d+\.\d+\.\d+$")  # 출시 판 이름
 
 
 class UpdateError(Exception):
@@ -27,14 +29,20 @@ def app_dir() -> Path:
 
 
 def read_version(directory: Path | None = None) -> dict[str, str | None]:
-    """설치할 때 적어 둔 판(커밋)과 설치 시각. 개발 실행처럼 파일이 없으면 None."""
+    """설치할 때 적어 둔 판: 커밋, 설치 시각, 출시 판 이름(v1.0.0).
+
+    VERSION 파일은 "<커밋> <설치 시각> <태그 또는 ->" 한 줄이다. 옛 파일은 앞의 두 칸만 있다.
+    개발 실행처럼 파일이 없으면 모두 None.
+    """
     try:
         parts = ((directory or app_dir()) / "VERSION").read_text(encoding="utf-8").split()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         parts = []
+    tag = parts[2] if len(parts) > 2 else None
     return {
         "commit": parts[0] if parts else None,
         "installed_at": parts[1] if len(parts) > 1 else None,
+        "tag": tag if tag and TAG_RE.match(tag) else None,
     }
 
 
@@ -57,7 +65,7 @@ def start_update(run: Callable[[list[str]], Any] = _systemctl) -> None:
         result = run(["start", "--no-block", UPDATE_UNIT])
     except (OSError, subprocess.SubprocessError) as exc:
         raise UpdateError(
-            "이 실행 방식에서는 갱신할 수 없습니다(설치된 장치에서만 됩니다)."
+            "이 실행 방식에서는 업데이트할 수 없습니다(설치된 장치에서만 됩니다)."
         ) from exc
     if result.returncode != 0:
-        raise UpdateError("갱신을 시작하지 못했습니다. 설치 스크립트를 다시 실행해 보세요.")
+        raise UpdateError("업데이트를 시작하지 못했습니다. 관리자에게 알려 주세요.")

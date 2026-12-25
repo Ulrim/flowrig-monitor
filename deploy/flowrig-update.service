@@ -8,3 +8,10 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=/opt/flowrig/deploy/update.sh
 Nice=10
+# 망이 멈춰도 끝없이 붙잡고 있지 않는다. 시간이 넘으면 update.sh가 신호를 받고
+# 쓰던 판을 그대로 둔 채(이미 바꿨으면 되돌린 뒤) 끝낸다.
+TimeoutStartSec=30min
+TimeoutStopSec=3min
+# 사용자 홈 폴더는 쓸 일이 없다
+ProtectHome=yes
+Environment=HOME=/var/cache/flowrig-update

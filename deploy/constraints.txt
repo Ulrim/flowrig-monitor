@@ -1,0 +1,23 @@
+# 장치에 설치하는 꾸러미의 고정 판 (pytest가 통과한 조합).
+# install.sh와 update.sh가  pip install -c deploy/constraints.txt  로 쓴다.
+# 파이썬 3.11·3.13, aarch64·x86_64 모두 미리 빌드된 바퀴(wheel)가 있는 판만 적는다.
+# pyproject.toml의 범위는 그대로 두고, 판을 올릴 때는 이 파일을 고친 뒤 시험을 모두 돌린다.
+# 개발용(pytest, ruff 등)은 여기에 적지 않는다.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.168.4
+h11==0.16.0
+idna==3.22
+opentelemetry-api==1.46.2
+pydantic==2.14.4
+pydantic_core==2.50.5
+pymodbus==3.16.3
+pyserial==3.5
+PyYAML==6.0.5
+starlette==1.11.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+uvicorn==0.58.0
+websockets==17.4

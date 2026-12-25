@@ -4,44 +4,85 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
 <title>수류 시험장치 모니터링</title>
 <link rel="stylesheet" href="vendor/uPlot.min.css">
 <link rel="stylesheet" href="viewer.css">
 </head>
 <body>
+<noscript>
+  <div class="boot">
+    <h1>수류 시험장치 모니터링</h1>
+    <p>이 화면은 자바스크립트가 켜져 있어야 보입니다.</p>
+    <p class="muted">브라우저 설정이나 회사 보안 프로그램이 스크립트를 막고 있는지 확인하세요.</p>
+  </div>
+</noscript>
+<div id="boot" class="boot late">
+  <h1>수류 시험장치 모니터링</h1>
+  <p id="boot-text">화면을 준비하고 있습니다…</p>
+  <p class="muted">몇 초가 지나도 그대로이면 인터넷 연결을 확인하고 화면을 새로 고치세요. 회사 보안 프로그램이 스크립트를 막고 있을 수도 있습니다.</p>
+</div>
+
 <section id="enter" hidden>
   <h1>수류 시험장치 모니터링</h1>
   <p class="muted">장치 화면의 <b>설정 &gt; 외부 저장</b>에 나오는 연결 코드를 넣으세요.</p>
   <form id="code-form">
     <input id="code-input" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="ABCD-2345" aria-label="연결 코드">
-    <button type="submit">보기</button>
+    <button id="code-go" type="submit">보기</button>
   </form>
-  <p id="enter-error" class="error" hidden></p>
+  <p id="enter-error" class="error" role="alert" hidden></p>
   <p class="muted">코드가 없으면 <button id="demo" type="button" class="ghost">미리보기</button> 로 화면을 둘러볼 수 있습니다.</p>
+  <p id="forget-row" class="muted" hidden><button id="forget" type="button" class="ghost">이 기기에 저장된 코드 지우기</button></p>
 </section>
+
 <section id="main" hidden>
-  <div id="demo-bar" hidden>미리보기입니다. 아래 값은 실제 장치가 아니라 화면을 보여 주기 위한 예시입니다.</div>
+  <div id="demo-bar" class="notice warn" hidden>미리보기입니다. 아래 값은 실제 장치가 아니라 화면을 보여 주기 위한 예시입니다.</div>
   <header>
-    <div>
+    <div class="who">
       <div id="dev-name" class="title"></div>
       <div class="muted"><span id="online" class="badge"></span> <span id="seen"></span></div>
     </div>
     <button id="change" class="ghost">코드 바꾸기</button>
   </header>
-  <div id="alarms" hidden></div>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <div id="alarms" class="notice bad" hidden></div>
   <div id="running" class="panel" hidden></div>
+
+  <div class="bar">
+    <h2>지금 값</h2>
+    <div id="units" class="seg small" aria-label="압력 단위"></div>
+  </div>
   <div id="cards" class="cards"></div>
+
   <h2>시험 기록</h2>
   <div id="tests" class="panel list"></div>
+  <button id="more-tests" class="ghost wide" hidden>지난 시험 더 보기</button>
+
   <div id="detail" class="panel" hidden>
     <div class="dhead"><div id="d-title" class="title"></div><button id="d-close" class="ghost">닫기</button></div>
     <div id="d-sub" class="muted"></div>
     <div id="d-kinds" class="seg"></div>
+    <div id="d-legend" class="legend"></div>
     <div id="d-chart"></div>
-    <div id="d-note" class="muted"></div>
-    <table id="d-summary"></table>
+    <div id="d-read" class="read num" aria-live="off"></div>
+    <div id="d-note" class="muted small"></div>
+    <div class="actions">
+      <button id="csv-minute" class="ghost">CSV 내려받기 (1분 단위)</button>
+      <button id="csv-raw" class="ghost">CSV 내려받기 (원본)</button>
+      <span id="csv-note" class="muted small"></span>
+    </div>
+    <h3>요약</h3>
+    <div id="d-nosummary" class="muted small" hidden>시험이 끝나면 요약이 나옵니다.</div>
+    <div class="scroll"><table id="d-summary"></table></div>
+    <h3>이 시험의 경보</h3>
+    <div id="d-alarms-note" class="muted small"></div>
+    <div id="d-alarms" class="list inner"></div>
   </div>
-  <p class="muted foot">읽기 전용 화면입니다. 값은 장치가 올린 것을 5초마다 다시 읽습니다.</p>
+
+  <h2>최근 경보</h2>
+  <div id="recent-alarms" class="panel list"></div>
+
+  <p id="foot" class="muted foot"></p>
 </section>
 <script src="vendor/uPlot.iife.min.js"></script>
 <script src="config.js"></script>

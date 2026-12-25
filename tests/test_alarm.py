@@ -136,3 +136,49 @@ def test_alarm_storage_failure_does_not_stop_collection(rig, monkeypatch):
     assert rig.run(2) == ["DP_HIGH"]  # 기록은 못 해도 화면에는 뜬다
     rig.switch(dp_high=False)
     assert rig.run(7) == []
+
+
+def test_alarm_of_removed_condition_is_cleared(cfg, clock):
+    """설정에서 뺀 채널의 경보는 더 판정할 수 없으므로 바로 해제한다(영원히 남지 않는다)."""
+    from flowrig.alarm import AlarmEngine, Condition
+
+    storage = Storage(cfg.db_path)
+    engine = AlarmEngine(storage, clock=clock)
+    wire = Condition("WIRE_BREAK_CT1", True, "전도도 센서 단선", 0.0, 3.6)
+    temp = Condition("TEMP_HIGH", True, "수온이 높습니다", 45.0, 40.0)
+    assert [a.code for a in engine.update([wire, temp], None)] == ["WIRE_BREAK_CT1", "TEMP_HIGH"]
+    clock.now += 1
+    assert [a.code for a in engine.update([temp], None)] == ["TEMP_HIGH"]
+    rows = {r["code"]: r for r in storage.list_alarms()}
+    assert rows["WIRE_BREAK_CT1"]["cleared_at"] is not None
+    assert rows["TEMP_HIGH"]["cleared_at"] is None
+    # 다시 조건에 들어오면 새 경보로 뜬다
+    assert len(engine.update([wire, temp], None)) == 2
+    assert storage.count_alarms() == 3
+    storage.close()
+
+
+def test_storage_conditions(cfg, clock):
+    from flowrig.alarm import build_conditions
+    from flowrig.collector import Collector, TemperaturePoller
+    from tests.test_collector import FixedTemp, ScriptedAI
+
+    poller = TemperaturePoller(cfg, FixedTemp(), clock=clock)
+    poller.poll_once()
+    sample = Collector(cfg, ScriptedAI(clock), poller, clock=clock).run_cycle()
+    silent = {"TT1": 0.0, "TT2": 0.0}
+
+    def active(storage):
+        conditions = build_conditions(cfg, sample, False, {}, silent, storage=storage)
+        return {c.code: c for c in conditions if c.active}
+
+    codes = {c.code for c in build_conditions(cfg, sample, False, {}, silent)}
+    assert not {"STORAGE_FAIL", "STORAGE_DAMAGED", "DISK_LOW"} & codes  # 상태를 안 주면 판정 안 함
+    ok = {"failing": False, "integrity": "ok", "low_space": False, "free_bytes": 10 * 1024**3,
+          "low_space_limit_bytes": 500 * 1024**2, "write_failures": 0}  # fmt: skip
+    assert active(ok) == {}
+    assert set(active({**ok, "failing": True, "write_failures": 7})) == {"STORAGE_FAIL"}
+    assert set(active({**ok, "integrity": "bad"})) == {"STORAGE_DAMAGED"}
+    low = active({**ok, "low_space": True, "free_bytes": 100 * 1024**2})["DISK_LOW"]
+    assert (low.value, low.threshold) == (100, 500)
+    assert active({**ok, "integrity": "checking", "free_bytes": None}) == {}

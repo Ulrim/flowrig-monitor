@@ -20,6 +20,7 @@ from flowrig.storage import (
     DONE,
     INTERRUPTED,
     RUNNING,
+    SCHEMA_VERSION,
     Storage,
     StorageError,
     csv_filename,
@@ -59,12 +60,19 @@ def test_schema_and_pragmas(store):
     db = sqlite3.connect(store.path)
     assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables == {"tests", "samples", "alarms", "events", "kv"}
+    assert tables == {
+        "tests", "samples", "alarms", "events", "kv", "test_alarms", "sqlite_sequence",
+    }  # fmt: skip
     cols = [r[1] for r in db.execute("PRAGMA table_info(samples)")]
     assert cols == [
         "ts", "test_id", "p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "total_l",
         "temp_in_c", "temp_tank_c", "cond_us", "ma_pt1", "ma_pt2", "ma_ft1", "ma_ct1", "status",
+        "elapsed_s",
     ]  # fmt: skip
+    assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+    indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    assert {"idx_samples_ts", "idx_samples_test_row"} <= indexes
+    assert "idx_samples_test" not in indexes
     db.close()
     assert store._db.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
 

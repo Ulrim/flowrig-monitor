@@ -26,8 +26,9 @@ channels:
         cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
   PT2: {name: 후단 압력, unit_id: 2, min: 0, max: 10, unit: kgf/cm2,
         cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+  # low_cut: 이 값 미만의 유량은 0으로 본다(유량 0일 때 4 mA 근처의 잡음이 적산에 쌓이지 않게)
   FT1: {name: 유량, unit_id: 3, min: 0, max: 25, unit: L/min,
-        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
+        cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0, low_cut: 0.05}
   # 전도도를 잴 때만 아래 두 줄의 #을 지운다 (모듈 하나가 더 필요하다)
   # CT1: {name: 전도도, unit_id: 4, min: 0, max: 1000, unit: uS/cm,
   #       cal_gain: 1.0, cal_offset_mA: 0.0, zero: 0.0}
@@ -55,17 +56,24 @@ retention:
 server:
   port: 8080
   lan_access: false     # true 이면 내부망의 다른 기기에서도 화면을 볼 수 있다
+  allowed_hosts: []     # 숫자 주소·장치 이름(<이름>.local) 말고 다른 이름으로 접속할 때만 그 이름을 적는다
 
 cloud:                  # 외부 저장소(Supabase)로 올리기. 화면의 설정 > 외부 저장에서 켜고 끈다
   enabled: false
-  url: "https://ddnrfitylzysqlyvrorw.supabase.co"
-  key: "sb_publishable_Ga3lIIQ4yOUo_2LE-Vo_wQ_KBgfBV0Y"   # 공개용 키(공개되어도 되는 값)
+  url: ""               # 비워 두면 프로그램에 들어 있는 주소를 쓴다(주소가 바뀌면 프로그램 갱신으로 따라온다)
+  key: ""               # 비워 두면 프로그램에 들어 있는 공개용 키를 쓴다. 비밀 키는 절대 넣지 않는다
   device_name: 수류 시험장치
   push_interval_s: 5    # 올리는 간격(초)
-  viewer_url: "https://flowrig-monitor-viewer.vercel.app/"  # 외부에서 보는 웹 화면 주소(안내용)
+  viewer_url: ""        # 외부에서 보는 웹 화면 주소(안내용). 비워 두면 프로그램에 들어 있는 주소
 
 update:
   auto: true            # 새 판이 나오면 스스로 설치한다. 시험 중에는 미루고, 실패하면 이전 판으로 되돌린다
+
+security:
+  pin_hash: ""          # 설정 잠금 번호(암호화된 값). 화면의 설정 > 잠금에서 정한다. 번호를 잊었으면 ""로 고치고 다시 시작한다
+
+# 아래 항목은 이 파일에서만 바꿀 수 있다(화면에서는 못 바꾼다):
+#   mode, data_dir, serial, server.port, server.allowed_hosts, cloud.url, cloud.key, cloud.viewer_url, security, sim
 
 sim:                    # 모의 모드 오류 재현 스위치 (mode: sim 일 때만 쓰임)
   wire_break: []        # 단선으로 만들 채널. 예: [PT1]

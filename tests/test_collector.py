@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from flowrig.collector import TEMP_FRESH_S, Collector, TemperaturePoller
+from flowrig.collector import TEMP_FRESH_S, TOTAL_MAX_GAP_S, Collector, TemperaturePoller
 from flowrig.config import apply_sim_env
 from flowrig.convert import ChannelState
 from flowrig.drivers.base import AnalogInputDriver, DriverError, TemperatureDriver
@@ -145,23 +145,115 @@ def test_read_budget_limits_slow_modules(cfg, clock):
     assert collector.stats["PT1"].last_response_ms == pytest.approx(60)
 
 
-def test_total_flow_integrates_and_resets(rig):
+def test_total_flow_integrates_and_resets(rig, clock):
     collector, ai, _, _ = rig
     flow = ((32992 - 30000) / 249 - 4) / 16 * 25
+
+    def cycle():
+        clock.now += 1
+        return collector.run_cycle()
+
+    assert cycle().total_l == 0.0  # 첫 주기는 지난 시간을 모르므로 더하지 않는다
     for _ in range(60):
-        s = collector.run_cycle()
+        s = cycle()
     assert s.total_l == pytest.approx(flow)  # 1분 → 유량(L/min)과 같은 양
     ai.values[3] = DriverError("무응답")  # 빈 값은 더하지 않는다
-    assert collector.run_cycle().total_l == pytest.approx(flow)
-    assert collector.run_cycle().total_epoch == 0
+    assert cycle().total_l == pytest.approx(flow)
+    assert cycle().total_epoch == 0
     assert collector.set_total() == 1
-    s = collector.run_cycle()
+    s = cycle()
     assert (s.total_l, s.total_epoch) == (0.0, 1)
     assert collector.set_total(12.5) == 2
-    s = collector.run_cycle()
+    s = cycle()
     assert (s.total_l, s.total_epoch) == (12.5, 2)
     ai.values[3] = 32992
-    assert collector.run_cycle().total_l == pytest.approx(12.5 + flow / 60)
+    assert cycle().total_l == pytest.approx(12.5 + flow / 60)  # 무응답 뒤에는 지금 값으로
+
+
+def raw_for(ma: float) -> float:
+    return 30000 + 249 * ma
+
+
+def test_total_uses_real_elapsed_time_between_cycles(rig, clock):
+    """주기를 건너뛰어도(저장 지연 등) 그 시간만큼의 유량이 적산에 들어간다."""
+    collector, ai, _, _ = rig
+    flow = ((32992 - 30000) / 249 - 4) / 16 * 25
+    collector.run_cycle()
+    clock.now += 3  # 두 주기를 건너뛰었다
+    assert collector.run_cycle().total_l == pytest.approx(flow / 60 * 3)
+    clock.now += 0.25  # 주기보다 짧은 간격도 그대로
+    assert collector.run_cycle().total_l == pytest.approx(flow / 60 * 3.25)
+    assert collector.timing.total_gaps == 0
+
+
+def test_total_is_capped_after_long_stall(rig, clock, caplog):
+    """오래 멈췄다 돌아오면 그 사이 유량은 모른다. 없던 양을 한꺼번에 더하지 않는다."""
+    collector, _, _, _ = rig
+    flow = ((32992 - 30000) / 249 - 4) / 16 * 25
+    collector.run_cycle()
+    clock.now += 3600
+    s = collector.run_cycle()
+    assert s.total_l == pytest.approx(flow / 60 * TOTAL_MAX_GAP_S)
+    assert collector.timing.total_gaps == 1
+    assert "적산 유량" in caplog.text
+
+
+def test_total_is_trapezoidal(rig, clock):
+    collector, ai, _, _ = rig
+    ai.values[3] = raw_for(4 + 16 * 6 / 25)  # 6 L/min
+    collector.run_cycle()
+    ai.values[3] = raw_for(4 + 16 * 12 / 25)  # 12 L/min
+    clock.now += 1
+    s = collector.run_cycle()
+    assert s.flow_lpm == pytest.approx(12.0)
+    assert s.total_l == pytest.approx((6 + 12) / 2 / 60)
+
+
+def test_slightly_below_4ma_is_zero_flow_not_negative(rig, clock):
+    """4 mA보다 조금 낮은 전류(단선 기준보다는 높음): 유량 0, 적산은 줄지 않는다."""
+    collector, ai, _, _ = rig
+    ai.values[3] = raw_for(3.9)
+    ai.values[4] = raw_for(3.9)
+    ai.values[1] = raw_for(3.9)
+    totals = []
+    for _ in range(120):
+        clock.now += 1
+        s = collector.run_cycle()
+        totals.append(s.total_l)
+    assert s.flow_lpm == 0.0 and s.cond_us == 0.0
+    assert totals == [0.0] * 120
+    assert s.channels["FT1"].state is ChannelState.OK
+    assert s.channels["FT1"].value == 0.0
+    assert s.channels["FT1"].ma == pytest.approx(3.9)  # 전류는 원래 값을 보여 준다
+    assert s.status & 0xFFF == 0  # 채널 상태는 모두 정상
+    # 압력은 영점 맞춤에 음수 값이 필요하므로 자르지 않는다
+    assert s.p_in_bar == pytest.approx(-0.1 / 16 * 10 * 0.980665)
+
+
+def test_low_flow_cutoff(rig, clock, cfg):
+    """0 근처의 작은 양수도 0으로 본다(음수만 자르면 잡음의 양수 쪽만 쌓인다)."""
+    collector, ai, _, _ = rig
+    ai.values[3] = raw_for(4 + 16 * 0.04 / 25)  # 0.04 L/min < 기본 기준 0.05
+    collector.run_cycle()
+    clock.now += 60
+    s = collector.run_cycle()
+    assert (s.flow_lpm, s.total_l) == (0.0, 0.0)
+    ai.values[3] = raw_for(4 + 16 * 0.06 / 25)
+    assert collector.run_cycle().flow_lpm == pytest.approx(0.06)
+
+    cfg.channels["FT1"].low_cut = 0.5  # 설정으로 기준을 바꿀 수 있다
+    ai.values[3] = raw_for(4 + 16 * 0.4 / 25)
+    assert collector.run_cycle().flow_lpm == 0.0
+    cfg.channels["FT1"].low_cut = 0.0  # 0이면 음수만 자른다
+    assert collector.run_cycle().flow_lpm == pytest.approx(0.4)
+    ai.values[3] = raw_for(3.95)
+    assert collector.run_cycle().flow_lpm == 0.0
+
+
+def test_sample_carries_monotonic_stamp(rig, clock):
+    collector, _, _, _ = rig
+    clock.now = 4321.5
+    assert collector.run_cycle().mono == 4321.5
 
 
 def test_temperature_offset_stale_and_failure(cfg, clock):

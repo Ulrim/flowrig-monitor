@@ -155,3 +155,97 @@ def test_check_loss(tmp_path, capsys):
     assert "측정 995건 / 예상 1000건" in out and "누락 5건 (0.500%)" in out
     assert "09:08:19부터 6.0초" in out and "통과" in out
     assert tool.main([str(db_path), "--limit-pct", "0.1"]) == 1
+
+
+# --- 잠금 번호 지우기, 백업 되살리기 ------------------------------------------------------
+
+
+def example_config(tmp_path, port: int = 1) -> Path:
+    """자료 위치를 임시 폴더로 돌린 설정 파일. 포트 1에는 아무것도 떠 있지 않다."""
+    text = EXAMPLE.read_text(encoding="utf-8")
+    text = text.replace("./data", str(tmp_path / "data")).replace("port: 8080", f"port: {port}")
+    path = tmp_path / "config.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_reset_pin_clears_a_forgotten_lock(tmp_path, capsys):
+    from flowrig.config import save_config
+    from flowrig.lock import hash_pin
+
+    path = example_config(tmp_path)
+    tool = load_tool("reset_pin")
+    assert tool.main(["--config", str(path)]) == 0
+    assert "켜져 있지 않습니다" in capsys.readouterr().out
+    config = load_config(path)
+    config.security.pin_hash = hash_pin("1234")
+    config.channels["PT1"].zero = 0.25
+    save_config(config, path)
+    assert tool.main(["--config", str(path)]) == 0
+    assert "잠금을 껐습니다" in capsys.readouterr().out
+    after = load_config(path)
+    assert after.security.pin_hash == "" and after.channels["PT1"].zero == 0.25  # 다른 값은 그대로
+    assert tool.main(["--config", str(tmp_path / "none.yaml")]) == 2
+
+
+def make_backup(tmp_path, name="필터A") -> Path:
+    from flowrig.storage import Storage
+
+    folder = tmp_path / "usb" / "flowrig" / "backup_20261225_143000"
+    folder.mkdir(parents=True)
+    storage = Storage(folder / "flowrig.db")
+    storage.stop_test(storage.start_test(name).id)
+    storage.close()
+    return folder
+
+
+def test_restore_puts_the_backup_in_place_and_keeps_the_old_data(tmp_path, capsys):
+    from flowrig.storage import Storage
+
+    path = example_config(tmp_path)
+    current = Storage(tmp_path / "data" / "flowrig.db")
+    current.stop_test(current.start_test("지금 자료").id)
+    current.close()
+    backup = make_backup(tmp_path)
+    (backup / "config.yaml").write_text(
+        path.read_text(encoding="utf-8")
+        .replace("temp_high_c: 40.0", "temp_high_c: 46.0")
+        .replace("mode: sim", "mode: real"),
+        encoding="utf-8",
+    )
+    tool = load_tool("restore")
+    assert tool.main([str(backup), "--config", str(path), "--with-config"]) == 0
+    out = capsys.readouterr().out
+    assert "측정 자료를 되살렸습니다" in out and "옮겨 두었습니다" in out
+    restored = Storage(tmp_path / "data" / "flowrig.db")
+    assert [t.name for t in restored.list_tests()] == ["필터A"]
+    restored.close()
+    kept = list((tmp_path / "data").glob("flowrig.db.before-restore-*"))
+    assert len([p for p in kept if not p.name.endswith(("-wal", "-shm"))]) == 1  # 지우지 않았다
+    config = load_config(path)
+    assert config.alarms.temp_high_c == 46.0 and config.mode == "sim"  # 설치 항목은 이 장치의 값
+
+
+def test_restore_refuses_while_running_or_with_a_broken_backup(tmp_path, capsys):
+    import http.server
+    import threading
+
+    tool = load_tool("restore")
+    backup = make_backup(tmp_path)
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        path = example_config(tmp_path, port=server.server_address[1])
+        assert tool.main([str(backup), "--config", str(path)]) == 1
+        assert "먼저 멈추세요" in capsys.readouterr().out
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not (tmp_path / "data" / "flowrig.db").exists()
+
+    path = example_config(tmp_path)
+    (backup / "flowrig.db").write_bytes(b"SQLite format 3\x00" + b"\x01" * 4000)
+    assert tool.main([str(backup), "--config", str(path)]) == 1
+    assert "온전하지 않아" in capsys.readouterr().out
+    assert tool.main([str(tmp_path / "없는 폴더"), "--config", str(path)]) == 2
+    assert not (tmp_path / "data" / "flowrig.db").exists()

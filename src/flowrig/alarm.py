@@ -10,6 +10,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from flowrig.collector import Sample
 from flowrig.config import TEMPERATURE_KEYS, Config
@@ -64,8 +65,13 @@ def build_conditions(
     test_running: bool,
     comm_failing_s: dict[str, float | None],
     temp_silent_s: dict[str, float],
+    storage: dict[str, Any] | None = None,
 ) -> list[Condition]:
-    """이번 주기의 모든 경보 조건."""
+    """이번 주기의 모든 경보 조건.
+
+    storage는 저장 상태(Recorder.status() 또는 Storage.health()). 주면 저장 실패·저장 파일
+    손상·저장 공간 부족 경보를 함께 판정한다. 이 경보들은 센서 채널과 무관하다.
+    """
     a = config.alarms
     name = {k: config.channels[k].name for k in config.channel_keys}
     tname = {k: config.temperature[k].name for k in TEMPERATURE_KEYS}
@@ -152,6 +158,33 @@ def build_conditions(
                 a.temp_timeout_s,
             )
         )
+    if storage is not None:
+        out.append(
+            Condition(
+                "STORAGE_FAIL",
+                bool(storage.get("failing")),
+                "측정값을 저장하지 못하고 있습니다",
+                storage.get("write_failures"),
+            )
+        )
+        out.append(
+            Condition(
+                "STORAGE_DAMAGED",
+                storage.get("integrity") == "bad",
+                "저장 파일이 손상되었습니다. 프로그램을 다시 시작하세요",
+            )
+        )
+        free = storage.get("free_bytes")
+        mb = 1024 * 1024
+        out.append(
+            Condition(
+                "DISK_LOW",
+                bool(storage.get("low_space")),
+                "저장 공간이 부족합니다",
+                None if free is None else round(free / mb),  # 남은 공간(MB)
+                round(storage.get("low_space_limit_bytes", 0) / mb),
+            )
+        )
     return out
 
 
@@ -165,7 +198,8 @@ class AlarmEngine:
             log.info("지난 실행에서 남은 경보 %d건을 닫았습니다", closed)
 
     def active(self) -> list[ActiveAlarm]:
-        return [s.alarm for s in self._states.values() if s.alarm is not None]
+        # 수집 스레드가 고치는 동안 다른 스레드가 읽어도 되게 복사해서 돈다
+        return [s.alarm for s in list(self._states.values()) if s.alarm is not None]
 
     def update(self, conditions: list[Condition], test_id: int | None) -> list[ActiveAlarm]:
         """조건을 반영하고 현재 활성 경보 목록을 돌려준다."""
@@ -190,6 +224,12 @@ class AlarmEngine:
                 if now - st.normal_since >= CLEAR_AFTER_S:
                     self._clear(st.alarm)
                     st.alarm, st.normal_since = None, None
+        # 조건 목록에서 사라진 것(설정에서 뺀 채널 등)은 더 판정할 수 없으므로 바로 해제한다
+        seen = {c.code for c in conditions}
+        for code in [code for code in self._states if code not in seen]:
+            st = self._states.pop(code)
+            if st.alarm is not None:
+                self._clear(st.alarm)
         return self.active()
 
     def _raise(self, c: Condition, test_id: int | None) -> ActiveAlarm:

@@ -11,7 +11,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from flowrig.config import CHANNEL_KEYS, TEMPERATURE_KEYS, Config
@@ -19,6 +19,7 @@ from flowrig.convert import (
     NO_RESPONSE,
     ChannelReading,
     convert_channel,
+    cut_low,
     differential,
     status_bits,
     to_bar,
@@ -29,6 +30,10 @@ log = logging.getLogger(__name__)
 
 READ_BUDGET_RATIO = 0.7  # 한 주기에서 모듈 읽기에 쓰는 시간의 상한
 TEMP_FRESH_S = 5.0  # 이보다 오래된 수온은 빈 값으로 본다
+FLOW_LOW_CUT_LPM = 0.05  # 설정에 low_cut이 없을 때: 이 미만의 유량은 0으로 본다
+# 적산은 주기 사이의 실제 시간으로 쌓는다. 수집이 이보다 오래 멈췄다 돌아오면 그 사이의
+# 유량은 알 수 없으므로 이 시간만큼만 쌓는다(없던 양을 한꺼번에 더하지 않는다)
+TOTAL_MAX_GAP_S = 5.0
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,9 @@ class Sample:
     total_l: float  # 적산 유량. reset_total() 이후 누적
     total_epoch: int  # 적산 유량을 다시 맞출 때마다 1씩 늘어난다
     status: int  # convert.status_bits 참조
+    # 주기를 시작한 때의 멈추지 않는 시계 값(초). 벽시계(ts)는 뛸 수 있으므로
+    # 경과 시간·최근 몇 초 같은 계산에는 이 값을 쓴다
+    mono: float | None = None
 
 
 @dataclass
@@ -64,6 +72,7 @@ class TimingStats:
     max_start_error_s: float = 0.0  # 예정 시각 대비 주기 시작 오차의 최대 절댓값
     max_cycle_s: float = 0.0
     overruns: int = 0  # 주기를 넘겨 건너뛴 횟수
+    total_gaps: int = 0  # 주기 간격이 너무 벌어져 적산을 일부만 쌓은 횟수
 
 
 @dataclass
@@ -157,6 +166,8 @@ class Collector:
         self._total_lock = threading.Lock()
         self._total_epoch = 0
         self._pending_total: float | None = None
+        self._last_mono: float | None = None  # 직전 주기의 시각과 유량 (적산용)
+        self._last_flow: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -227,14 +238,34 @@ class Collector:
             value = readings[key].value
             return None if value is None else to_bar(value, cfg.channels[key].unit)
 
+        # 유량·전도도는 음수가 있을 수 없다. 0 근처는 0으로 본다(전류 값은 그대로 둔다)
+        low_cut = cfg.channels["FT1"].low_cut
+        for key, cut in (("FT1", FLOW_LOW_CUT_LPM if low_cut is None else low_cut), ("CT1", 0.0)):
+            r = readings.get(key)
+            if r is not None and r.value is not None:
+                readings[key] = replace(r, value=cut_low(r.value, cut))
+
         temps = {key: self.temps.latest(key) for key in TEMPERATURE_KEYS}
         flow = readings["FT1"].value
         with self._total_lock:
+            dt = None if self._last_mono is None else began - self._last_mono
             if self._pending_total is not None:
                 self._total_l, self._pending_total = self._pending_total, None
                 self._total_epoch += 1
-            elif flow is not None:
-                self._total_l += flow / 60.0 * cfg.sample_interval_s
+            elif flow is not None and dt is not None and dt > 0:
+                max_gap = max(TOTAL_MAX_GAP_S, 3 * cfg.sample_interval_s)
+                if dt > max_gap:
+                    self.timing.total_gaps += 1
+                    log.warning(
+                        "수집이 %.1f초 동안 멈춰 있었습니다. 적산 유량은 %.0f초분만 쌓습니다.",
+                        dt,
+                        max_gap,
+                    )
+                    dt = max_gap
+                # 사다리꼴 적분. 직전 값을 모르면(무응답 뒤) 지금 값으로 한다
+                mean = flow if self._last_flow is None else (self._last_flow + flow) / 2
+                self._total_l += mean / 60.0 * dt
+            self._last_mono, self._last_flow = began, flow
             total_l, total_epoch = self._total_l, self._total_epoch
         p_in, p_out = pressure("PT1"), pressure("PT2")
         return Sample(
@@ -250,6 +281,7 @@ class Collector:
             total_l=total_l,
             total_epoch=total_epoch,
             status=status_bits(readings, temps),
+            mono=began,
         )
 
     def _publish(self, sample: Sample) -> None:

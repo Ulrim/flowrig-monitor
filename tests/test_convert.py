@@ -111,3 +111,16 @@ def test_status_bits():
     channels["CT1"] = NO_RESPONSE
     bits = status_bits(channels, {"TT1": 20.0, "TT2": None})
     assert bits == (1 << 0) | (1 << 5) | (1 << 11) | (1 << 13)
+
+
+def test_cut_low():
+    """0 근처 처리: 기준 미만(음수 포함)은 0, 그 이상은 그대로."""
+    from flowrig.convert import cut_low
+
+    assert cut_low(-0.16) == 0.0
+    assert cut_low(0.0) == 0.0
+    assert cut_low(0.03) == 0.03  # 기준이 0이면 음수만 자른다
+    assert cut_low(0.03, 0.05) == 0.0
+    assert cut_low(-0.03, 0.05) == 0.0
+    assert cut_low(0.05, 0.05) == 0.05
+    assert cut_low(8.0, 0.05) == 8.0

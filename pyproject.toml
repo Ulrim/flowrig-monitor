@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "flowrig"
-version = "0.1.0"
+version = "1.0.0"
 description = "수류 시험장치 모니터링 프로그램"
 readme = "README.md"
 requires-python = ">=3.11"

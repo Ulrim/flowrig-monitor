@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -37,3 +38,41 @@ class FakeClock:
 @pytest.fixture
 def clock() -> FakeClock:
     return FakeClock()
+
+
+class FakeWall:
+    """벽시계 흉내. now를 앞뒤로 옮겨 시계가 뛰는 상황(인터넷 시각 맞춤 등)을 만든다."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 21, 9, 30, 0).astimezone()
+
+    def jump(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def wall(monkeypatch) -> FakeWall:
+    """수집부·저장부가 보는 벽시계(datetime.now)를 바꿔 끼운다."""
+    fake = FakeWall()
+
+    class _Datetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fake.now.astimezone(tz) if tz else fake.now.replace(tzinfo=None)
+
+    import flowrig.collector
+    import flowrig.storage
+
+    monkeypatch.setattr(flowrig.collector, "datetime", _Datetime)
+    monkeypatch.setattr(flowrig.storage, "datetime", _Datetime)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def _allow_test_client_host(monkeypatch):
+    """TestClient는 Host를 'testserver'로 보낸다. 시험에서만 이 이름을 장치 이름으로 쳐 준다."""
+    import flowrig.security as security
+
+    names = security.default_host_names
+
+    monkeypatch.setattr(security, "default_host_names", lambda: names() | {"testserver"})

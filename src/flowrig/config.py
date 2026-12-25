@@ -65,6 +65,8 @@ class ChannelConfig(_Model):
     cal_gain: float = Field(1.0, gt=0)
     cal_offset_mA: float = 0.0
     zero: float = 0.0
+    # 유량(FT1)에만 쓴다: 이 값 미만은 0으로 본다. 비우면 기본값(0.05 L/min)
+    low_cut: float | None = Field(None, ge=0)
 
     @model_validator(mode="after")
     def _check_range(self) -> ChannelConfig:
@@ -87,8 +89,9 @@ class DisplayConfig(_Model):
 class AlarmConfig(_Model):
     temp_high_c: float = 40.0
     flow_low_lpm: float = Field(1.0, ge=0)
-    dp_high_bar: float = Field(1.0, gt=0)
-    p_in_high_bar: float = Field(5.0, gt=0)
+    # 압력 기준은 bar로 적는다. 기본값은 표시 단위(kgf/cm²)로 딱 떨어지는 1 과 5 kgf/cm²
+    dp_high_bar: float = Field(0.980665, gt=0)
+    p_in_high_bar: float = Field(4.903325, gt=0)
     wire_break_mA: float = 3.6
     over_range_mA: float = 21.0
     module_timeout_s: float = Field(5, gt=0)
@@ -108,6 +111,9 @@ class RetentionConfig(_Model):
 class ServerConfig(_Model):
     port: int = Field(8080, ge=1, le=65535)
     lan_access: bool = False  # true이면 내부망의 다른 기기에서도 화면을 볼 수 있다
+    # 숫자 주소(IP)·localhost·장치 이름(<이름>.local) 말고 다른 이름으로 접속해야 할 때만 적는다.
+    # 예: 사내 DNS가 붙여 준 이름 [flowrig.factory.lan]
+    allowed_hosts: list[str] = Field(default_factory=list, max_length=20)
 
     @property
     def host(self) -> str:
@@ -118,6 +124,7 @@ class CloudConfig(_Model):
     """외부 저장소(Supabase)로 올리기."""
 
     enabled: bool = False
+    # url·key·viewer_url을 비워 두면 프로그램에 들어 있는 값(flowrig.cloud의 DEFAULT_*)을 쓴다
     url: str = ""  # https://xxxx.supabase.co
     key: str = ""  # 공개용 키(publishable key). 비밀 키를 넣지 않는다
     device_name: str = Field("수류 시험장치", max_length=80)
@@ -150,6 +157,13 @@ class UpdateConfig(_Model):
     auto: bool = True  # 새 판이 나오면 스스로 설치한다(시험 중에는 미룬다)
 
 
+class SecurityConfig(_Model):
+    """설정 잠금(실수 방지용). 번호 자체는 저장하지 않고 암호화한 값만 둔다."""
+
+    # 비어 있으면 잠금 없음. 번호를 잊었으면 이 값을 ""로 고치고 프로그램을 다시 시작한다
+    pin_hash: str = Field("", max_length=300)
+
+
 class Config(_Model):
     mode: Literal["real", "sim"] = "real"
     data_dir: Path = Path("/var/lib/flowrig")  # flowrig.db와 export/가 놓이는 곳
@@ -164,6 +178,7 @@ class Config(_Model):
     server: ServerConfig = Field(default_factory=ServerConfig)
     cloud: CloudConfig = Field(default_factory=CloudConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
+    security: SecurityConfig = Field(default_factory=SecurityConfig)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property
@@ -217,6 +232,63 @@ class Config(_Model):
         return self
 
 
+# 설치 수준 항목: 장치의 설정 파일에서만 바꾼다. 화면·API(PUT /api/config)로는 바꿀 수 없다.
+# (데이터 위치, 실기/모의 전환, 통신 포트, 접속 포트, 외부 저장소 주소·키 등)
+INSTALL_LEVEL_KEYS = (
+    "mode",
+    "data_dir",
+    "serial",
+    "server.port",
+    "server.allowed_hosts",
+    "cloud.url",
+    "cloud.key",
+    "cloud.viewer_url",
+    "security",
+    "sim",
+)
+# 시험 중에는 바꿀 수 없는 채널 항목(측정값이 시험 도중에 달라진다)
+CHANNEL_CALIBRATION_FIELDS = ("min", "max", "unit", "cal_gain", "cal_offset_mA", "zero", "low_cut")
+
+
+def _dig(config: Config, dotted: str) -> object:
+    value: object = config
+    for part in dotted.split("."):
+        value = getattr(value, part)
+    return value
+
+
+def install_level_changes(old: Config, new: Config) -> list[str]:
+    """old와 new 사이에 값이 달라진 설치 수준 항목의 이름들."""
+    return [key for key in INSTALL_LEVEL_KEYS if _dig(old, key) != _dig(new, key)]
+
+
+def keep_install_level(current: Config, incoming: Config) -> Config:
+    """incoming의 설치 수준 항목을 current의 값으로 되돌린 새 Config (백업에서 되살릴 때)."""
+    data = incoming.model_dump(mode="json", by_alias=True)
+    now = current.model_dump(mode="json", by_alias=True)
+    for key in INSTALL_LEVEL_KEYS:
+        parts = key.split(".")
+        src, dst = now, data
+        for part in parts[:-1]:
+            src, dst = src[part], dst[part]
+        dst[parts[-1]] = src[parts[-1]]
+    return parse_config(data)
+
+
+def calibration_changes(old: Config, new: Config) -> list[str]:
+    """채널 범위·보정·영점 가운데 달라진 것("PT1.zero" 꼴)."""
+    changed = []
+    for key in sorted(set(old.channels) | set(new.channels)):
+        a, b = old.channels.get(key), new.channels.get(key)
+        if a is None or b is None:
+            changed.append(key)
+            continue
+        changed += [
+            f"{key}.{f}" for f in CHANNEL_CALIBRATION_FIELDS if getattr(a, f) != getattr(b, f)
+        ]
+    return changed
+
+
 _KOREAN_MESSAGES = {
     "missing": "필수 항목이 없습니다",
     "extra_forbidden": "알 수 없는 항목입니다 (오타인지 확인하세요)",
@@ -231,16 +303,21 @@ _KOREAN_MESSAGES = {
     "dict_type": "하위 항목을 가진 묶음이어야 합니다",
     "model_type": "하위 항목을 가진 묶음이어야 합니다",
     "list_type": "목록이어야 합니다",
+    "json_invalid": "JSON 형식이 잘못되었습니다",
 }
 _KOREAN_LIMITS = {
     "greater_than": ("gt", "{}보다 커야 합니다"),
     "greater_than_equal": ("ge", "{} 이상이어야 합니다"),
     "less_than": ("lt", "{}보다 작아야 합니다"),
     "less_than_equal": ("le", "{} 이하여야 합니다"),
+    "string_too_long": ("max_length", "{}자 이하여야 합니다"),
+    "string_too_short": ("min_length", "{}자 이상이어야 합니다"),
+    "too_long": ("max_length", "{}개 이하여야 합니다"),
 }
 
 
-def _describe(err: Mapping) -> str:
+def describe_error(err: Mapping) -> str:
+    """pydantic 검증 오류 한 건을 한국어 사유로 바꾼다."""
     kind = err["type"]
     ctx = err.get("ctx") or {}
     if kind in _KOREAN_MESSAGES:
@@ -260,7 +337,7 @@ def format_validation_error(exc: ValidationError) -> list[str]:
     lines = []
     for err in exc.errors():
         loc = ".".join(str(p) for p in err["loc"]) or "(전체)"
-        lines.append(f"{loc}: {_describe(err)}")
+        lines.append(f"{loc}: {describe_error(err)}")
     return lines
 
 

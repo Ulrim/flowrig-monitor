@@ -67,6 +67,16 @@ def convert_channel(
     return ChannelReading(state, raw, measured, ma, value)
 
 
+def cut_low(value: float, low_cut: float = 0.0) -> float:
+    """음수가 있을 수 없는 값(유량, 전도도)의 0 근처 처리: low_cut 미만은 0으로 본다.
+
+    4 mA보다 조금 낮은 전류는 음수 값으로 환산된다. 음수만 0으로 자르면 0 근처 잡음의
+    양수 쪽만 남아 적산이 조금씩 늘어나므로, 작은 양수도 함께 0으로 본다.
+    전류(mA) 값은 건드리지 않는다.
+    """
+    return 0.0 if value < low_cut else value
+
+
 def to_bar(value: float, unit: str) -> float:
     return value * _BAR_PER_UNIT[unit]
 

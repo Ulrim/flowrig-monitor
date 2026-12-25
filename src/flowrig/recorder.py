@@ -5,15 +5,19 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from typing import Any
 
 from flowrig.collector import Collector, Sample
 from flowrig.config import Config
-from flowrig.storage import ABORTED, DONE, Storage, Test
+from flowrig.storage import ABORTED, DONE, Storage, StorageError, Test
 
 log = logging.getLogger(__name__)
 
 PURGE_EVERY_S = 24 * 3600.0
+BACKLOG_MAX = 600  # 저장이 안 될 때 들고 있는 주기 수(1초 주기면 10분). 넘치면 오래된 것부터 버린다
+CLOCK_JUMP_S = 30.0  # 벽시계가 멈추지 않는 시계와 이만큼 어긋나게 움직이면 '시계가 바뀜'으로 적는다
 
 
 class Recorder:
@@ -29,10 +33,20 @@ class Recorder:
         self._collector = collector
         self._clock = clock
         self._lock = threading.Lock()
+        self._insert_lock = threading.Lock()  # 값 하나를 어느 시험에 넣을지 정하고 저장하는 동안
         self._test_id: int | None = None
         self._from_epoch = 0  # 이 번호 이상의 Sample부터 현재 시험의 것이다
+        # 시험 안의 경과 초 = _elapsed_base + (지금 - _elapsed_t0). 이어서 기록하면
+        # 마지막으로 기록된 경과 초에서 계속한다(꺼져 있던 시간은 세지 않는다)
+        self._elapsed_base = 0.0
+        self._elapsed_t0 = 0.0
         self._next_purge = clock()  # 시작하자마자 한 번 정리한다
+        self._purge_thread: threading.Thread | None = None
         self._failing = False
+        self._backlog: deque[tuple[Sample, int | None, float | None]] = deque()
+        self._lost_total = 0  # 프로그램 시작 뒤 끝내 저장하지 못하고 버린 주기 수
+        self._lost_in_test = 0  # 그중 현재 시험의 것
+        self._last_stamp: tuple[float, float] | None = None  # (벽시계, 멈추지 않는 시계)
         self.interrupted: Test | None = storage.mark_interrupted()
         if self.interrupted:
             log.warning(
@@ -46,52 +60,175 @@ class Recorder:
     def current_test_id(self) -> int | None:
         return self._test_id
 
+    def elapsed_s(self) -> float | None:
+        """진행 중인 시험의 경과 초(벽시계와 무관). 시험 중이 아니면 None."""
+        with self._lock:
+            if self._test_id is None:
+                return None
+            return self._elapsed_base + max(0.0, self._clock() - self._elapsed_t0)
+
+    def status(self) -> dict[str, Any]:
+        """저장 상태(화면·경보용): Storage.health()에 밀린 주기 수와 잃은 주기 수를 더한다."""
+        return {
+            **self.storage.health(),
+            "backlog": len(self._backlog),
+            "lost_samples": self._lost_total,
+        }
+
+    # --- 주기 처리 -------------------------------------------------------------
+
     def on_sample(self, sample: Sample) -> None:
         """수집 스레드에서 주기마다 불린다."""
-        with self._lock:
-            in_test = self._test_id is not None and sample.total_epoch >= self._from_epoch
-            test_id = self._test_id if in_test else None
+        with self._insert_lock:
+            with self._lock:
+                in_test = self._test_id is not None and sample.total_epoch >= self._from_epoch
+                test_id = self._test_id if in_test else None
+                elapsed = None
+                if in_test:
+                    at = sample.mono if sample.mono is not None else self._clock()
+                    elapsed = round(self._elapsed_base + max(0.0, at - self._elapsed_t0), 3)
+            self._store(sample, test_id, elapsed)
+        self._watch_clock(sample)
+        if self._clock() >= self._next_purge:
+            self._next_purge = self._clock() + PURGE_EVERY_S
+            self._start_purge()
+
+    def _store(self, sample: Sample, test_id: int | None, elapsed: float | None) -> None:
+        """저장한다. 실패하면 들고 있다가 다음 주기에 순서대로 다시 넣는다."""
+        self._backlog.append((sample, test_id, elapsed))
         try:
-            self.storage.insert_sample(sample, test_id)
-            if self._failing:
-                log.info("저장이 다시 됩니다")
-                self._failing = False
+            if len(self._backlog) == 1:
+                self.storage.insert_sample(sample, test_id, elapsed)
+            else:
+                self.storage.insert_samples(list(self._backlog))
         except Exception:
             if not self._failing:  # 주기마다 같은 로그를 찍지 않는다
                 log.exception("측정값 저장 실패")
             self._failing = True
-        if self._clock() >= self._next_purge:
-            self._next_purge = self._clock() + PURGE_EVERY_S
-            try:
-                removed = self.storage.purge_idle(self._cfg.retention.idle_days)
-                if removed:
-                    log.info("보관 기간이 지난 대기 데이터 %d건을 지웠습니다", removed)
-            except Exception:
-                log.exception("보관 정리 실패")
+            while len(self._backlog) > BACKLOG_MAX:
+                _, lost_test, _ = self._backlog.popleft()
+                self._lost_total += 1
+                if lost_test is not None and lost_test == self._test_id:
+                    self._lost_in_test += 1
+            return
+        if self._failing:
+            log.info("저장이 다시 됩니다 (밀린 %d주기를 넣었습니다)", len(self._backlog) - 1)
+            self._failing = False
+        self._backlog.clear()
+
+    def _watch_clock(self, sample: Sample) -> None:
+        """벽시계가 뛰면(인터넷 시각 맞춤, 손으로 맞춤) 기록에 남긴다. 측정에는 영향이 없다."""
+        if sample.mono is None:
+            return
+        stamp = (sample.ts.timestamp(), sample.mono)
+        last, self._last_stamp = self._last_stamp, stamp
+        if last is None:
+            return
+        jump = (stamp[0] - last[0]) - (stamp[1] - last[1])
+        if abs(jump) < CLOCK_JUMP_S:
+            return
+        direction = "앞으로" if jump > 0 else "뒤로"
+        log.warning("시계가 %.0f초 %s 바뀌었습니다", abs(jump), direction)
+        if jump > 0:
+            self.storage.clock_suspect = False  # 과거에 머물던 시계가 맞춰졌다
+        try:
+            self.storage.add_event("clock_jump", f"시계가 {abs(jump):.0f}초 {direction} 바뀜")
+        except Exception:
+            log.exception("시계 변경 기록 실패")
+
+    def _start_purge(self) -> None:
+        """보관 정리는 오래 걸릴 수 있어 수집 스레드 밖에서 돈다."""
+        if self._purge_thread is not None and self._purge_thread.is_alive():
+            return
+        self._purge_thread = threading.Thread(target=self._purge, name="flowrig-purge", daemon=True)
+        self._purge_thread.start()
+
+    def _purge(self) -> None:
+        try:
+            removed = self.storage.purge_idle(self._cfg.retention.idle_days)
+            if removed:
+                log.info("보관 기간이 지난 대기 데이터 %d건을 지웠습니다", removed)
+        except Exception:
+            log.exception("보관 정리 실패")
+
+    def wait_idle(self, timeout: float | None = 10.0) -> None:
+        """돌고 있는 보관 정리가 끝나기를 기다린다(종료할 때, 시험에서)."""
+        thread = self._purge_thread
+        if thread is not None:
+            thread.join(timeout)
+
+    # --- 시험 -----------------------------------------------------------------
+
+    def _check_can_record(self) -> None:
+        """기록이 남지 않을 것이 뻔하면 시험을 시작하지 않는다."""
+        health = self.storage.health()
+        if not health["ok"]:
+            raise StorageError(
+                "측정값을 저장하지 못하고 있어 시험을 시작할 수 없습니다. "
+                "프로그램을 다시 시작해 보고, 계속되면 관리자에게 알려 주세요."
+            )
+        if health["low_space"]:
+            free_mb = (health["free_bytes"] or 0) // (1024 * 1024)
+            raise StorageError(
+                f"저장 공간이 부족해 시험을 시작할 수 없습니다(남은 공간 {free_mb} MB). "
+                "지난 시험을 내보낸 뒤 지워 공간을 마련하세요."
+            )
 
     def start_test(self, name: str, condition: str | None = None, note: str | None = None) -> Test:
         """시험을 시작한다. 적산 유량은 0부터."""
+        self._check_can_record()
         with self._lock:
             test = self.storage.start_test(name, condition, note)
             self._from_epoch = self._collector.set_total(0.0)
+            self._elapsed_base, self._elapsed_t0 = 0.0, self._clock()
+            self._lost_in_test = 0
             self._test_id = test.id
         return test
 
     def stop_test(self, test_id: int, aborted: bool = False) -> Test:
         """진행 중이거나 중단된 시험을 끝내고 요약을 계산한다."""
+        extra: dict[str, Any] = {}
         with self._lock:
-            test = self.storage.stop_test(test_id, ABORTED if aborted else DONE)
-            if self._test_id == test_id:
-                self._test_id = None
+            was_current = self._test_id == test_id
+            if was_current:
+                self._test_id = None  # 이제부터 들어오는 값은 대기 데이터다
+                # 시험 시간은 종료를 누른 순간까지다(벽시계가 아니라 멈추지 않는 시계로 잰다).
+                # 중단된 시험을 바로 끝낼 때는 저장부가 마지막 측정값의 경과 초를 쓴다
+                elapsed = self._elapsed_base + max(0.0, self._clock() - self._elapsed_t0)
+                extra["duration_s"] = round(elapsed, 1)
+                if self._lost_in_test:
+                    extra["lost_samples"] = self._lost_in_test
+        with self._insert_lock:
+            pass  # 저장 중이던 값이 있으면 다 들어간 뒤에 요약을 낸다
+        try:
+            test = self.storage.stop_test(test_id, ABORTED if aborted else DONE, extra)
+        except BaseException:
+            if was_current:
+                with self._lock:
+                    self._test_id = test_id  # 끝내지 못했다. 계속 기록한다
+            raise
+        with self._lock:
             if self.interrupted and self.interrupted.id == test_id:
                 self.interrupted = None
         return test
 
     def resume_test(self, test_id: int) -> Test:
-        """중단된 시험을 이어서 기록한다. 적산 유량은 마지막 값에서 이어 간다."""
+        """중단된 시험을 이어서 기록한다. 적산 유량과 경과 시간은 마지막 값에서 이어 간다."""
+        self.storage.get_test(test_id)  # 없는 시험이면 여기서 알린다
+        if not self.storage.health()["ok"]:
+            self._check_can_record()
         with self._lock:
+            elapsed = self.storage.test_elapsed_s(test_id)
             test, total_l = self.storage.resume_test(test_id)
             self._from_epoch = self._collector.set_total(total_l)
+            self._elapsed_base, self._elapsed_t0 = elapsed, self._clock()
+            self._lost_in_test = 0
             self._test_id = test.id
             self.interrupted = None
         return test
+
+    def delete_test(self, test_id: int) -> Test:
+        """끝난 시험을 지운다. 진행 중이거나 중단된 시험은 거부한다."""
+        if self._test_id == test_id:
+            raise StorageError(f"시험 {test_id}번은 진행 중입니다. 먼저 종료한 뒤 지울 수 있습니다")
+        return self.storage.delete_test(test_id)

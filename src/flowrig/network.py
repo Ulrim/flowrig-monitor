@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable
 from typing import Any
@@ -47,7 +48,7 @@ class Network:
 
     def _nmcli(self, args: list[str], timeout: float = 10.0) -> str:
         if not self.available:
-            raise NetworkError("이 기기에서는 망 설정을 지원하지 않습니다 (nmcli 없음)")
+            raise NetworkError("이 기기에서는 와이파이 설정을 지원하지 않습니다")
         code, out = self._run(args, timeout)
         if code != 0:
             raise NetworkError(out.strip() or f"nmcli 오류 {code}")
@@ -146,3 +147,21 @@ class Network:
                     "와이파이를 바꿀 권한이 없습니다. 설치 스크립트를 다시 실행하세요"
                 ) from exc
             raise NetworkError(f"연결하지 못했습니다: {text.strip().splitlines()[-1]}") from exc
+
+
+def lan_addresses() -> list[str]:
+    """이 기기가 망에서 쓰는 IPv4 주소. 망에 연결되어 있지 않으면 빈 목록."""
+    found: list[str] = []
+    # 실제로 보내지는 것은 없다. 바깥으로 나갈 때 쓰는 주소만 알아낸다
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("10.254.254.254", 9))
+            found.append(sock.getsockname()[0])
+        except OSError:
+            pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.append(info[4][0])
+    except OSError:
+        pass
+    return [ip for ip in dict.fromkeys(found) if not ip.startswith("127.")]

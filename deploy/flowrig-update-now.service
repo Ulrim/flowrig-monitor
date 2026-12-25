@@ -1,8 +1,13 @@
-# 화면의 "지금 갱신"이 실행한다 (자동 갱신이 꺼져 있어도 갱신한다)
+# 화면의 "지금 갱신"이 실행한다 (자동 갱신이 꺼져 있어도, 전에 실패한 판이어도 갱신한다)
 [Unit]
 Description=flowrig 프로그램 지금 갱신
 After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/opt/flowrig/deploy/update.sh --force
+TimeoutStartSec=30min
+TimeoutStopSec=3min
+ProtectHome=yes
+Environment=HOME=/var/cache/flowrig-update
