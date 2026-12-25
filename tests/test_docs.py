@@ -403,6 +403,8 @@ def test_files_named_in_docs_exist():
         for target in set(pattern.findall(text)):
             if "…" in target or "<" in target:
                 continue
+            if target == "config/config.yaml":  # 예시를 복사해 만드는 파일이라 저장소에는 없다
+                continue
             assert (REPO / target).exists(), f"{name}: 없는 파일 {target}"
             seen += 1
         for _label, link in re.findall(r"(?<!!)\[([^\]]+)\]\(([^)#]+)(?:#[^)]*)?\)", text):
