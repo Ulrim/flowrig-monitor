@@ -40,10 +40,12 @@ test_running() {   # 진행 중이거나 중단된 채 남은 시험이 있는�
 }
 install_deps() { "$APP/.venv/bin/pip" install --quiet "$APP"; }
 restart_service() { systemctl restart flowrig.service; }
-health_ok() {
+health_ok() {   # health_ok <새 판>: 새 판의 프로그램이 응답하는가 (꺼지는 중인 옛 프로그램의 응답에 속지 않는다)
     local url; url="$(server_url)/api/status"
     for _ in $(seq 1 60); do
-        curl -fs -m 3 -o /dev/null "$url" && return 0
+        curl -fs -m 3 "$url" 2>/dev/null \
+            | "$PY" -c 'import json, sys; sys.exit(0 if json.load(sys.stdin).get("build") == sys.argv[1] else 1)' "$1" 2>/dev/null \
+            && return 0
         sleep 1
     done
     return 1
@@ -70,7 +72,7 @@ report() {   # report <결과> <안내글> [새 판]
 rollback() {   # rollback <안내글>
     # -c: 시각·크기가 아니라 내용으로 견준다(같은 초에 바뀐 같은 크기 파일도 놓치지 않는다)
     rsync -ac --delete "$PREV"/ "$APP"/
-    restart_service || true
+    restart_service 8>&- || true
     report rolled_back "$1"
 }
 
@@ -129,8 +131,8 @@ main() {
         rollback "새 판의 구성 요소를 설치하지 못해 이전 판으로 되돌렸습니다."
         return 0
     fi
-    restart_service || true
-    if ! health_ok; then
+    restart_service 8>&- || true   # 잠금 파일을 새 프로그램에 물려주지 않는다
+    if ! health_ok "$rev"; then
         rollback "새 판이 응답하지 않아 이전 판으로 되돌렸습니다."
         return 0
     fi
