@@ -35,7 +35,7 @@ from flowrig.convert import describe_status, from_bar
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2  # PRAGMA user_version. 0은 판 번호를 적기 전의 첫 구조(또는 빈 파일)
+SCHEMA_VERSION = 3  # PRAGMA user_version. 0은 판 번호를 적기 전의 첫 구조(또는 빈 파일)
 
 _TESTS_TABLE = """
 CREATE TABLE {name} (
@@ -68,6 +68,13 @@ CREATE TABLE samples (
   ma_pt1 REAL, ma_pt2 REAL, ma_ft1 REAL, ma_ct1 REAL,
   status INTEGER NOT NULL DEFAULT 0
 )"""
+# 3판에서 더한 열: 펌프를 연결했을 때만 값이 있다(아니면 NULL)
+_PUMP_COLUMNS = (
+    ("pump_on", "INTEGER"),  # 1 켜짐 확인, 0 꺼짐 확인, NULL 모름·펌프 없음
+    ("pump_power_w", "REAL"),
+    ("pump_current_a", "REAL"),
+    ("pump_voltage_v", "REAL"),
+)
 _COMMON_TABLES = (
     "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS events ("
@@ -84,7 +91,7 @@ _COMMON_TABLES = (
 _SAMPLE_COLUMNS = (
     "ts", "test_id", "p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "total_l",
     "temp_in_c", "temp_tank_c", "cond_us", "ma_pt1", "ma_pt2", "ma_ft1", "ma_ct1",
-    "status", "elapsed_s",
+    "status", "elapsed_s", *(name for name, _ in _PUMP_COLUMNS),
 )  # fmt: skip
 _INSERT_SAMPLE = (
     f"INSERT INTO samples ({', '.join(_SAMPLE_COLUMNS)}) "
@@ -117,6 +124,8 @@ SERIES = (
     "temp_tank_c",
     "cond_us",
 )
+# 펌프를 연결했을 때만 더해 주는 열. pump_on은 구간 평균이라 0과 1 사이 값이 될 수 있다
+PUMP_SERIES = ("pump_on", "pump_power_w", "pump_current_a", "pump_voltage_v")
 MAX_POINTS = 1500  # 그래프 한 장에 돌려주는 점의 상한
 
 CSV_HEADER = (
@@ -143,6 +152,13 @@ _CSV_COLUMNS = (
     ("temp_in_c", 2),
     ("temp_tank_c", 2),
     ("cond_us", 1),
+)
+# 펌프 상태가 기록된 시험의 CSV에만 맨 뒤에 붙는 열
+_CSV_PUMP = (
+    ("펌프 전원", "pump_on", 0),
+    ("펌프 전력(W)", "pump_power_w", 1),
+    ("펌프 전류(A)", "pump_current_a", 2),
+    ("펌프 전압(V)", "pump_voltage_v", 1),
 )
 _BAD_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f\s]+')
 
@@ -180,6 +196,7 @@ class Test:
     ended_at: str | None
     status: str
     summary: dict[str, Any] | None
+    pump: dict[str, Any] | None = None  # 펌프와 함께 한 시험의 목표·가동 시간(controller.TestRun)
 
 
 def now_iso() -> str:
@@ -206,6 +223,7 @@ def _to_test(row: sqlite3.Row) -> Test:
         row["ended_at"],
         row["status"],
         summary,
+        json.loads(row["pump_json"]) if row["pump_json"] else None,
     )
 
 
@@ -227,6 +245,13 @@ def is_damage_error(exc: BaseException) -> bool:
         return (code & 0xFF) in (_SQLITE_CORRUPT, _SQLITE_NOTADB)
     text = str(exc)
     return "malformed" in text or "not a database" in text
+
+
+def _pump_cell(row: sqlite3.Row, col: str, digits: int) -> str:
+    value = row[col]
+    if col == "pump_on":
+        return "모름" if value is None else ("켜짐" if value else "꺼짐")
+    return "" if value is None else f"{value:.{digits}f}"
 
 
 def _like(search: str) -> str:
@@ -367,6 +392,12 @@ class Storage:
                 db.execute(f"INSERT INTO {name}_new SELECT * FROM {name}")
                 db.execute(f"DROP TABLE {name}")
                 db.execute(f"ALTER TABLE {name}_new RENAME TO {name}")
+            # 3판: 펌프 상태와 전력, 시험의 펌프 기록
+            for name, kind in _PUMP_COLUMNS:
+                if name not in columns:
+                    db.execute(f"ALTER TABLE samples ADD COLUMN {name} {kind}")
+            if "pump_json" not in {r[1] for r in db.execute("PRAGMA table_info(tests)")}:
+                db.execute("ALTER TABLE tests ADD COLUMN pump_json TEXT")
             for statement in _COMMON_TABLES:
                 db.execute(statement)
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -374,7 +405,7 @@ class Storage:
         except BaseException:
             db.execute("ROLLBACK")
             raise
-        if version == 0 and tables:
+        if tables:
             log.info("저장 파일 구조를 %d판으로 올렸습니다", SCHEMA_VERSION)
 
     def _set_aside(self, reason: str) -> str:
@@ -538,6 +569,7 @@ class Storage:
     @staticmethod
     def _sample_row(sample: Sample, test_id: int | None, elapsed_s: float | None) -> tuple:
         ch = sample.channels
+        pump = sample.pump
         return (
             to_iso(sample.ts),
             test_id,
@@ -555,6 +587,10 @@ class Storage:
             ch["CT1"].ma if "CT1" in ch else None,
             sample.status,
             elapsed_s if test_id is not None else None,
+            None if pump is None or pump.on is None else int(pump.on),
+            None if pump is None else pump.power_w,
+            None if pump is None else pump.current_a,
+            None if pump is None else pump.voltage_v,
         )
 
     def insert_sample(
@@ -626,6 +662,7 @@ class Storage:
         end: str | None = None,
         step: float | None = None,
         max_points: int = MAX_POINTS,
+        pump: bool = False,
     ) -> dict[str, Any]:
         """그래프용 열 단위 배열. 점이 max_points보다 많으면 step초 구간으로 추린다.
 
@@ -634,13 +671,15 @@ class Storage:
         (시험 시작 시각 + 경과 초)를 준다. 시계가 뛰어도 t가 뒤로 가지 않는다.
         시험을 지정하지 않으면 t는 기록된 시각(유닉스 초)이고 elapsed_s는 None이다.
         읽으면서 바로 접으므로 기간이 아무리 길어도 메모리는 일정하다.
+        pump를 주면 펌프 열(PUMP_SERIES)도 함께 준다.
         """
+        keys = (*SERIES, *PUMP_SERIES) if pump else SERIES
         out: dict[str, Any] = {
             "step": None,
             "t": [],
             "elapsed_s": None,
             "status": [],
-            **{k: [] for k in SERIES},
+            **{k: [] for k in keys},
         }
         where, args = self._sample_where(test_id, start, end)
         sql_where = (" WHERE " + " AND ".join(where)) if where else ""
@@ -685,7 +724,7 @@ class Storage:
                 out["elapsed_s"].append(round(x, 3))
             out["t"].append(round(origin + x, 3))
             out["status"].append(status)
-            for k in SERIES:
+            for k in keys:
                 out[k].append(values[k])
 
         if step is None:
@@ -696,14 +735,14 @@ class Storage:
         out["step"] = step
         bucket: int | None = None
         status = 0
-        sums = dict.fromkeys(SERIES, 0.0)
-        counts = dict.fromkeys(SERIES, 0)
-        lasts: dict[str, Any] = dict.fromkeys(SERIES)
+        sums = dict.fromkeys(keys, 0.0)
+        counts = dict.fromkeys(keys, 0)
+        lasts: dict[str, Any] = dict.fromkeys(keys)
 
         def flush() -> None:
             values = {
                 k: None if not counts[k] else lasts[k] if k == "total_l" else sums[k] / counts[k]
-                for k in SERIES
+                for k in keys
             }
             emit(bucket * step, status, values)
 
@@ -713,11 +752,11 @@ class Storage:
             if bucket is not None and b != bucket:
                 flush()
                 status = 0
-                sums = dict.fromkeys(SERIES, 0.0)
-                counts = dict.fromkeys(SERIES, 0)
+                sums = dict.fromkeys(keys, 0.0)
+                counts = dict.fromkeys(keys, 0)
             bucket = b
             status |= row["status"]
-            for k in SERIES:
+            for k in keys:
                 value = row[k]
                 if value is not None:
                     sums[k] += value
@@ -917,6 +956,22 @@ class Storage:
             self._event("test_stop", f"시험 {test_id}번 종료{how}")
         return self.get_test(test_id)
 
+    def set_test_pump(self, test_id: int, data: dict[str, Any]) -> None:
+        """시험의 펌프 기록(목표, 가동 시간, 쓴 전력량)을 저장한다. 다시 시작해도 이어진다.
+
+        이미 끝난 시험이면 요약에 든 펌프 기록도 함께 고쳐 둘이 어긋나지 않게 한다.
+        """
+        text = json.dumps(data, ensure_ascii=False)
+        with self._write() as db:
+            db.execute("UPDATE tests SET pump_json = ? WHERE id = ?", (text, test_id))
+            row = db.execute("SELECT summary_json FROM tests WHERE id = ?", (test_id,)).fetchone()
+            if row is not None and row["summary_json"]:
+                summary = {**json.loads(row["summary_json"]), "pump": data}
+                db.execute(
+                    "UPDATE tests SET summary_json = ? WHERE id = ?",
+                    (json.dumps(summary, ensure_ascii=False), test_id),
+                )
+
     def mark_interrupted(self) -> Test | None:
         """프로그램 시작 시 부른다. running으로 남은 시험을 '중단됨'으로 바꾸고 돌려준다."""
         with self._write() as db:
@@ -1016,6 +1071,13 @@ class Storage:
             (test_id,),
         )
         columns = [c for c in _CSV_COLUMNS if has_cond or c[0] != "cond_us"]
+        # 펌프를 연결하지 않은 시험이면 펌프 열도 없다
+        has_pump = self._read_one(
+            "SELECT 1 FROM samples WHERE test_id = ? AND (pump_on IS NOT NULL "
+            "OR pump_power_w IS NOT NULL) LIMIT 1",
+            (test_id,),
+        )
+        pump_columns = _CSV_PUMP if has_pump else ()
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\r\n")
 
@@ -1025,9 +1087,8 @@ class Storage:
             out.truncate()
             return text
 
-        writer.writerow(
-            [t.format(p=p_label) for t in CSV_HEADER if has_cond or not t.startswith("전도도")]
-        )
+        header = [t.format(p=p_label) for t in CSV_HEADER if has_cond or not t.startswith("전도도")]
+        writer.writerow([*header, *(title for title, _, _ in pump_columns)])
         yield take()
         pending = 0
         for row in self.iter_samples(test_id=test_id):
@@ -1050,6 +1111,7 @@ class Storage:
                     max(0, round(elapsed)),
                     *values,
                     describe_status(row["status"]),
+                    *(_pump_cell(row, col, digits) for _, col, digits in pump_columns),
                 ]
             )
             pending += 1

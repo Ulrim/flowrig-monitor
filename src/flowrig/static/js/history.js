@@ -120,7 +120,8 @@
         body = [line,
           h("div", { class: "kv tight" },
             h("div", { class: "k" }, "시험 조건"), h("div", { class: "v" }, d.condition || "-"),
-            h("div", { class: "k" }, "메모"), h("div", { class: "v" }, d.note || "-")),
+            h("div", { class: "k" }, "메모"), h("div", { class: "v" }, d.note || "-"),
+            FR.pumpSummary(d) ? [h("div", { class: "k" }, "펌프"), h("div", { class: "v wrap" }, FR.pumpSummary(d))] : null),
           d.summary && !d.summary.summary_failed ? FR.summaryTable(d.summary) : h("div", { class: "muted pad" }, d.status === "running" ? "시험을 종료하면 평균·최소·최대가 계산됩니다." : "")];
       } else {
         const apages = Math.max(1, Math.ceil(alarms.length / ALARM_PAGE));

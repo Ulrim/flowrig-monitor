@@ -38,9 +38,9 @@ def test_script_is_runnable_and_explains_itself():
 
 
 @wanted
-@pytest.mark.parametrize("mode", ["normal", "--fault"])
+@pytest.mark.parametrize("mode", ["normal", "--fault", "--pump"])
 def test_screen_flow(mode):
-    """800×480 터치 화면에서 모든 화면을 눌러 본다. 정상 상태와 센서 고장 상태."""
+    """800×480 터치 화면에서 모든 화면을 눌러 본다. 정상 상태, 센서 고장 상태, 펌프."""
     r = run(*([] if mode == "normal" else [mode]))
     if r.returncode == 2:
         pytest.skip(r.stderr.strip() or "node 또는 Playwright가 없다")

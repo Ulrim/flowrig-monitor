@@ -25,18 +25,25 @@ MANUAL = (DOCS / "사용설명서.md").read_text(encoding="utf-8")
 QUICK = (DOCS / "빠른안내.md").read_text(encoding="utf-8")
 OPS = (DOCS / "운영.md").read_text(encoding="utf-8")
 DIFF = (DOCS / "요청서_대비_변경.md").read_text(encoding="utf-8")
+PUMP = (DOCS / "펌프_제어.md").read_text(encoding="utf-8")
 ALL_DOCS = {
     "README.md": README,
     "docs/사용설명서.md": MANUAL,
     "docs/빠른안내.md": QUICK,
     "docs/운영.md": OPS,
     "docs/요청서_대비_변경.md": DIFF,
+    "docs/펌프_제어.md": PUMP,
     "CHANGELOG.md": (REPO / "CHANGELOG.md").read_text(encoding="utf-8"),
     "THIRD_PARTY_NOTICES.md": (REPO / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8"),
 }
 UI_TEXT = "\n".join(
     p.read_text(encoding="utf-8")
     for p in [STATIC / "index.html", *sorted((STATIC / "js").glob("*.js"))]
+)
+# 펌프 상태의 이름(label)과 연결 화면의 안내는 프로그램이 만들어 화면에 넘긴다
+PUMP_LABELS = "\n".join(
+    (REPO / "src" / "flowrig" / "pump" / name).read_text(encoding="utf-8")
+    for name in ("core.py", "controller.py", "setup.py")
 )
 
 
@@ -253,16 +260,26 @@ def test_manual_uses_the_names_on_screen():
         "처음 설정", "센서 범위", "영점 맞춤", "영점 지우기", "수온 센서 지정", "필터 입구로", "저수조로",
         "통신 점검", "전류 보정", "고장 판정 기준", "나중에 하기", "모두 지움", "확인", "취소",
         "수온 높음", "유량 낮음", "차압 높음", "전단 압력 높음",
+        "펌프 정지", "펌프 꺼짐", "펌프 켜기", "까닭 확인", "확인했습니다", "펌프도 함께 켜기", "목표 시간", "목표 유량",
+        "펌프 켜고 시작", "펌프 다시 켜기", "화면 보기", "펌프 연결", "동글 고르기", "차단기 연결하기", "연결 끊기",
+        "켜고 끄기 확인", "정전 뒤의 동작", "차단기 자체 타이머", "읽었습니다", "확인 시작", "사용 못 함", "사용 중",
+        "운전 중", "대기 (전원 켜짐)", "자동 정지됨", "꺼지지 않음", "확인 안 됨", "차단기 손잡이를 직접 내리세요",
+        "압력이 높은 채 이어지는 시간", "켠 뒤 물을 기다리는 시간", "물이 끊긴 뒤 기다리는 시간",
+        "물이 없다고 보는 유량", "운전 중으로 보는 전력", "다시 켤 때까지 쉬는 시간", "센서 이상", "물이 흐르지 않음",
     ]  # fmt: skip
+    labels = UI_TEXT + PUMP_LABELS
     for name in names:
-        assert name in UI_TEXT, f"화면에 없는 이름: {name}"
-        assert name in MANUAL + QUICK + OPS, f"문서에서 쓰지 않는 이름(목록을 정리하세요): {name}"
+        assert name in labels, f"화면에 없는 이름: {name}"
+        assert name in MANUAL + QUICK + OPS + PUMP, (
+            f"문서에서 쓰지 않는 이름(목록을 정리하세요): {name}"
+        )
 
 
 def test_settings_paths_in_docs_exist_on_screen():
     """문서의 '설정 > 묶음 > 칸' 길이 실제 메뉴와 같다."""
     groups = {
         "경보 기준": [],
+        "펌프": [],
         "화면": [],
         "연결": ["와이파이·랜선", "인터넷 저장 (원격 보기)", "인터넷 저장", "다른 기기에서 보기"],
         "날짜·시각": [],
@@ -282,6 +299,7 @@ def test_settings_paths_in_docs_exist_on_screen():
             "통신 점검",
             "전류 보정",
             "고장 판정 기준",
+            "펌프 연결",
         ],
     }
     for panes in groups.values():
@@ -390,6 +408,107 @@ def test_stale_statements_are_gone():
     assert "1280×720 기준" not in README
 
 
+# ---------------------------------------------------------------- 펌프
+
+
+def test_pump_guide_explains_every_automatic_stop():
+    """자동으로 멈추는 까닭이 모두 펌프 문서 4절의 표에 화면과 같은 말로 있다."""
+    from flowrig.pump.core import AUTO_STOP_CAUSES, CAUSE_TEXT
+
+    table = PUMP.split("## 4. 자동으로 멈췄을 때", 1)[1].split("\n## ", 1)[0]
+    first = "\n".join(ln.split("|")[1] for ln in table.splitlines() if ln.startswith("| "))
+    for cause in AUTO_STOP_CAUSES:
+        text = CAUSE_TEXT[cause].split("(")[0]
+        assert text in first, f"표에 없는 까닭: {cause} ({text})"
+
+
+def test_pump_guide_defaults_match_the_code():
+    """펌프 문서와 README에 적은 처음 값이 코드의 기본값과 같다."""
+    p = config.PumpConfig()
+    assert p.enabled is False
+    assert round(p.stop_pressure_bar / 0.980665, 3) == 3.5
+    table = PUMP.split("## 10. 자동 정지 기준 맞추기", 1)[1].split("\n## ", 1)[0]
+
+    def first_value(name: str) -> str:
+        row = next(ln for ln in table.splitlines() if ln.startswith(f"| {name}"))
+        return row.split("|")[2].strip()
+
+    assert first_value("전단 압력 높음") == "3.5 kgf/cm²"
+    assert first_value("압력이 높은 채") == f"{p.stop_pressure_delay_s:g}초"
+    assert first_value("켠 뒤 물을") == f"{p.start_grace_s:g}초"
+    assert first_value("물이 끊긴 뒤") == f"{p.no_flow_delay_s:g}초"
+    assert first_value("물이 흐르지 않음").endswith(f"/ {p.no_flow_lpm:g} L/min")
+    assert first_value("운전 중으로 보는") == f"{p.running_w:g} W"
+    assert first_value("다시 켤 때까지") == f"{p.min_off_s:g}초"
+    assert p.stop_on_dp is False and first_value("차압 높음") == "끔"
+    section = readme_config_section()
+    for keys, values in (
+        ("`pump.stop_pressure_bar` / `stop_pressure_delay_s`", (p.stop_pressure_bar, p.stop_pressure_delay_s)),
+        ("`pump.start_grace_s` / `no_flow_delay_s`", (p.start_grace_s, p.no_flow_delay_s)),
+        ("`pump.running_w`", (p.running_w,)),
+        ("`pump.min_off_s`", (p.min_off_s,)),
+        ("`pump.volume_unknown_delay_s`", (p.volume_unknown_delay_s,)),
+    ):  # fmt: skip
+        assert f"| {keys} | {' / '.join(f'{v:.7g}' for v in values)} |" in section, keys
+    for key in ("pump.enabled", "pump.mqtt.host", "pump.sim.*"):
+        row = next(ln for ln in section.splitlines() if ln.startswith(f"| `{key}`"))
+        assert "★" in row.split("|")[1], key
+
+
+def test_pump_docs_state_the_limits_plainly():
+    """정지 단추가 비상 정지가 아니라는 것과, 프로그램이 못 막는 일, 필요한 하드웨어를 문서와 화면이 말한다."""
+    for text in (PUMP, MANUAL, QUICK, README, DIFF):
+        assert re.search(r"비상 정지가 (\*\*)?아니|비상 정지가 아닙|비상 정지가 아니", text)
+    for phrase in (
+        "차단기 손잡이를 직접 내리",
+        "본체의 전기만 나간다",
+        "동글을 뽑거나",
+        "기계식 압력 스위치",
+        "누전 차단기",
+        "USB 연장선",
+        "금속 함",
+        "전기 기술자",
+        "같은 누전 차단기 아래",
+        "63 A는",
+        "아직 실물로 확인하지 못했습니다",
+        "장치에서 확인 필요",
+        "눈으로",
+    ):
+        assert phrase in PUMP, phrase
+    assert "비상 정지" in UI_TEXT
+    # 확인하지 않은 것을 확인했다고, 정지 단추를 비상 정지라고 적지 않는다
+    for name, text in ALL_DOCS.items():
+        assert not re.search(r"비상 정지(입니다|이다|로 씁|로 쓸 수 있)", text), name
+        for line in text.splitlines():
+            if "타이머" in line:
+                assert "확인했다" not in line and "검증" not in line, f"{name}: {line}"
+
+
+def test_checklist_covers_every_pump_item_to_check_on_site():
+    """펌프를 실물로 확인할 항목이 점검표에 다 있고, 번호가 끊기거나 겹치지 않는다."""
+    checklist = OPS.split("## 13. 출하 전 장치 점검표", 1)[1]
+    pump = checklist.split("### 펌프", 1)[1]
+    for phrase in (
+        "ls -l /dev/serial/by-id/", "flowrig.serialports", "Zigbee2MQTT started!", "EZSP", "1883",
+        "free -m", "RuntimeWatchdogUSec", "network_key", "손잡이를 내린 상태에서 화면으로 켜지는지", "자체 타이머",
+        "정전 뒤의 동작", "pump.running_w", "pump.start_grace_s", "가장 높은 전단 압력", "허용 수온", "pump.min_off_s",
+        "도는 중에 동글 뽑기", "도는 중에 본체 전기만 끊기", "kill -s KILL flowrig", "journalctl -b -1",
+        "장갑", "펌프 단추는 없다", "압력 스위치",
+    ):  # fmt: skip
+        assert phrase in pump, phrase
+    numbers = [int(n) for n in re.findall(r"^\| (\d+) \|", checklist, flags=re.M)]
+    assert numbers == list(range(1, len(numbers) + 1))
+
+
+def test_docs_no_longer_say_the_program_only_reads():
+    """펌프를 켜고 끌 수 있으므로 '읽기 전용이며 제어하지 않는다'는 옛 설명이 남아 있지 않다."""
+    for name, text in ALL_DOCS.items():
+        assert "**읽기 전용**이며" not in text, name
+        assert "펌프와 밸브는 제어하지 않는다" not in text, name
+        assert "펌프·밸브 제어, 잔류염소" not in text, name
+        assert "값을 **보고 기록만** 합니다" not in text, name
+
+
 # ---------------------------------------------------------------- 명령과 파일
 
 
@@ -426,18 +545,29 @@ def test_tool_options_in_docs_exist():
         "tools/reset_pin.py": ["--config"],
         "tools/restore.py": ["--with-config", "--config"],
         "deploy/update.sh": ["--force", "--rollback"],
-        "deploy/uninstall.sh": ["--purge"],
-        "deploy/install.sh": ["--cloud", "--force", "FLOWRIG_USER", "FLOWRIG_KOREAN", "FLOWRIG_APT", "FLOWRIG_WHEELS"],
-        "tools/run_e2e.sh": ["--fault", "--all", "--shots", "FLOWRIG_E2E_SHOTS", "ONLY"],
+        "deploy/uninstall.sh": ["--purge", "--pump"],
+        "deploy/install-pump.sh": ["--force"],
+        "deploy/zigbee/start.py": ["--check"],
+        "deploy/install.sh": ["--cloud", "--force", "--pump", "FLOWRIG_PUMP", "FLOWRIG_USER", "FLOWRIG_KOREAN", "FLOWRIG_APT", "FLOWRIG_WHEELS"],
+        "tools/run_e2e.sh": ["--fault", "--pump", "--all", "--shots", "FLOWRIG_E2E_SHOTS", "ONLY"],
     }  # fmt: skip
     common = (REPO / "tools" / "_common.py").read_text(encoding="utf-8")
     for path, options in checks.items():
         source = (REPO / path).read_text(encoding="utf-8")
-        if path.endswith(".py"):
+        if path.startswith("tools/") and path.endswith(".py"):
             source += common
         for option in options:
             assert option in source, f"{path}에 없는 인자: {option}"
             assert option in OPS + README, f"문서에 없는 인자: {path} {option}"
+
+
+def test_offline_download_command_names_every_dependency():
+    """인터넷 없이 설치하는 명령이 프로그램이 쓰는 꾸러미를 빠짐없이 받는다."""
+    project = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    line = next(ln for ln in OPS.splitlines() if ln.startswith("pip download "))
+    for dependency in project["dependencies"]:
+        name = re.match(r"[A-Za-z0-9_-]+", dependency).group()
+        assert re.search(rf"[ \"]{re.escape(name)}(\[|\"| |$)", line, flags=re.I), name
 
 
 def test_anchors_inside_docs_resolve():
@@ -536,3 +666,6 @@ def test_ci_runs_what_the_docs_promise():
         assert needed in steps, needed
     assert ci["jobs"]["test"]["strategy"]["matrix"]["python"] == ["3.11", "3.13"]
     assert "playwright install" in steps
+    # 없으면 펌프 통신 시험이 조용히 건너뛰어진다
+    test_steps = "\n".join(str(s.get("run", "")) for s in ci["jobs"]["test"]["steps"])
+    assert test_steps.index("mosquitto") < test_steps.index("pytest -q -W error")

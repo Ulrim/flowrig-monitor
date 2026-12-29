@@ -8,7 +8,8 @@
 #
 # 담는 것: 프로그램 판, 서비스 상태, 최근 기록(journal), 설정 파일(비밀 값은 가림), 갱신 결과,
 #          저장 공간·메모리·온도·전원 상태, 꽂힌 장치 목록, 망 상태, 시각 동기 상태
-# 담지 않는 것: 측정 데이터(DB), 외부 저장 등록 정보(cloud_device.json), 와이파이 비밀번호
+#          펌프를 쓰면 차단기 통신(Zigbee2MQTT·mosquitto) 상태와 기록
+# 담지 않는 것: 측정 데이터(DB), 외부 저장 등록 정보(cloud_device.json), 와이파이 비밀번호, Zigbee 통신망 암호
 # sudo 없이도 돌지만 그때는 읽을 수 있는 것만 담는다.
 set -uo pipefail
 umask 077
@@ -17,6 +18,9 @@ APP="${FLOWRIG_APP:-/opt/flowrig}"
 ETC="${FLOWRIG_ETC:-/etc/flowrig}"
 STATE="${FLOWRIG_STATE:-/var/lib/flowrig}"
 MEDIA="${FLOWRIG_MEDIA:-/media}"
+ZIGBEE_HOME="${FLOWRIG_ZIGBEE_HOME:-/opt/flowrig-zigbee}"
+ZIGBEE_DATA="${FLOWRIG_ZIGBEE_DATA:-/var/lib/flowrig-zigbee}"
+ZIGBEE_RUN="${FLOWRIG_ZIGBEE_RUN:-/run/flowrig-zigbee}"
 
 # 설정에 적힌 데이터 폴더(읽지 못하면 기본값)
 DATA_DIR=$(sed -n 's/^data_dir:[[:space:]]*\([^#[:space:]]*\).*/\1/p' "$ETC/config.yaml" 2> /dev/null | head -n 1)
@@ -58,6 +62,16 @@ redact() {   # 비밀일 수 있는 값을 가린다: key, password, token, secr
     sed -E 's/^([[:space:]]*[A-Za-z0-9_-]*(key|password|passwd|token|secret|psk|code)[A-Za-z0-9_-]*[[:space:]]*[:=][[:space:]]*).*/\1"***가림***"/I' "$1"
 }
 
+redact_zigbee() {   # Zigbee2MQTT 설정: 통신망 암호와 망 번호를 가린다. 값이 다음 줄들에 목록으로 이어질 수도 있다
+    awk '
+        skipping && /^[[:space:]]*(-|\]|[0-9])/ { next }
+        { skipping = 0 }
+        /^[[:space:]]*(network_key|ext_pan_id|pan_id|user|password|auth_token)[[:space:]]*:/ {
+            sub(/:.*/, ": \"***가림***\""); print; skipping = 1; next
+        }
+        { print }' "$1"
+}
+
 echo "진단 자료를 모으는 중입니다…"
 
 # --- 판 ------------------------------------------------------------------------
@@ -94,6 +108,30 @@ ls -la "$STATE" "$STATE/export" > "$OUT/data-listing.txt" 2>&1
 # 프로그램이 떠 있으면 지금 상태도 담는다(측정값·경보 요약. 비밀 값은 없다)
 PORT=$(sed -n '/^server:/,/^[^[:space:]#]/s/^[[:space:]]*port:[[:space:]]*\([0-9]*\).*/\1/p' "$ETC/config.yaml" 2> /dev/null | head -n 1)
 run api-status.txt curl -s -m 5 "http://127.0.0.1:${PORT:-8080}/api/status"
+
+# --- 펌프 차단기 통신 (설치한 장치에만) -------------------------------------------------
+if [ -e "$ZIGBEE_HOME/app" ]; then
+    {
+        echo "통신 프로그램: $(readlink "$ZIGBEE_HOME/app") / $(readlink "$ZIGBEE_HOME/node")"
+        echo "이 판이 쓰려는 목록: $(sha256sum "$APP/deploy/zigbee/package-lock.json" 2> /dev/null | cut -c1-12)"
+        echo
+    } > "$OUT/pump.txt"
+    run pump.txt cat "$ZIGBEE_RUN/status.json"
+    run pump.txt systemctl status --no-pager -l flowrig-zigbee.service mosquitto.service
+    run pump.txt systemctl show -p NRestarts,ExecMainStatus,ActiveEnterTimestamp flowrig-zigbee.service mosquitto.service
+    # 1883이 127.0.0.1에만 열려 있어야 한다
+    run pump.txt ss -ltn
+    run pump.txt mosquitto_sub -h 127.0.0.1 -t zigbee2mqtt/bridge/state -C 1 -W 3
+    # 같은 동글을 붙잡을 수 있는 다른 프로그램
+    run pump.txt systemctl is-active ModemManager.service brltty.service
+    run pump.txt ls -la "$ZIGBEE_DATA"
+    run journal-zigbee.txt journalctl -u flowrig-zigbee.service -u mosquitto.service -n 1500 --no-pager -o short-iso
+    if [ -r "$ETC/zigbee.conf" ]; then cp "$ETC/zigbee.conf" "$OUT/zigbee.conf"; fi
+    if [ -r "$ZIGBEE_DATA/configuration.yaml" ]; then
+        redact_zigbee "$ZIGBEE_DATA/configuration.yaml" > "$OUT/zigbee2mqtt-configuration.yaml"
+    fi
+    # database.db와 coordinator_backup.json에는 통신망 암호가 있어 담지 않는다
+fi
 
 # --- 장치 --------------------------------------------------------------------------
 run system.txt df -h

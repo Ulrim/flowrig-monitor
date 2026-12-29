@@ -100,7 +100,7 @@ tbody tr { border-top: 1px solid var(--line); }
 .statusline { font-size: 24px; font-weight: 600; padding: 10px 16px; border-radius: 10px; background: var(--panel2); min-height: 52px; }
 .statusline:empty { visibility: hidden; }
 .statusline.ok { color: var(--green); } .statusline.bad { color: var(--amber); }
-.helpline { font-size: 24px; line-height: 1.45; }
+.helpline { font-size: 24px; line-height: 1.45; word-break: keep-all; }
 .btnrow { display: flex; gap: 14px; flex-wrap: wrap; }
 
 /* 모니터링 */
@@ -110,6 +110,7 @@ tbody tr { border-top: 1px solid var(--line); }
 .card .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; white-space: nowrap; }
 .card .name { font-size: 22px; color: var(--muted); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .card .value { white-space: nowrap; font-size: 68px; line-height: 1; font-weight: 700; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+.card .value .long { font-size: 58px; }
 .card .unit { font-size: 22px; color: var(--muted); font-weight: 500; flex: none; }
 .card.alarm, .small.alarm { border-color: var(--red); background: var(--red-bg); }
 .card.alarm .name, .small.alarm .name { color: #ffb3b5; }
@@ -157,6 +158,7 @@ tbody tr { border-top: 1px solid var(--line); }
 .kv .k { color: var(--muted); white-space: nowrap; }
 .kv .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kv.tight { gap: 2px 14px; }
+.kv .v.wrap { white-space: normal; word-break: keep-all; }
 .sumtable td, .sumtable th { font-size: 22px; padding: 4px 12px; }
 .sumtable tr.none td { color: var(--muted); }
 
@@ -309,6 +311,87 @@ tbody tr { border-top: 1px solid var(--line); }
 .numpad .key.fn { font-size: 24px; }
 .numpad .key.ok { width: auto; font-size: 26px; }
 
+/* 펌프: 연결했을 때(html.has-pump)만 보인다. 「펌프 정지」는 어떤 창보다도 위에 있다 */
+html.has-pump .tab { width: 88px; }
+html.has-pump .tab[data-page=monitor] { width: 116px; }
+/* --bar: 상단의 높이. 줄여 보이는 800×480 화면에서도 이 단추의 실제 높이가 64px이 되게 app.js가 정한다 */
+html.pump-local #topbar, html.pump-local .tab { height: var(--bar, 68px); }
+#pump-stop { position: relative; z-index: 90; width: 206px; height: calc(var(--bar, 68px) - 1px); flex: none; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; white-space: nowrap; touch-action: none; }
+#pump-stop b { font-size: 26px; line-height: 1.15; }
+#pump-stop span { font-size: 22px; line-height: 1.15; font-weight: 600; font-variant-numeric: tabular-nums; }
+#pump-stop span:empty { display: none; }
+html.tall-bar #pump-stop b { font-size: 34px; }
+html.tall-bar #pump-stop span { font-size: 24px; }
+#pump-stop.live { background: var(--red); color: #fff; box-shadow: inset 0 0 0 3px #ffb3b5; }
+#pump-stop.live:active { filter: brightness(1.3); }
+#pump-stop.idle { background: transparent; border: 2px solid var(--line); color: var(--muted); }
+#pump-stop.idle.stopped { border-color: var(--amber); color: var(--amber); }
+.pill.pump.on, .pill.pump.standby { color: var(--green); }
+.pill.pump.off { color: var(--muted); }
+.pill.pump.wait, .pill.pump.stopped { color: var(--amber); border-color: var(--amber); }
+#band.blink { animation: danger 1s steps(2) infinite; }
+@keyframes danger { 50% { background: #8f1d22; } }
+/* 창이 위쪽의 「펌프 정지」와 겹치지 않게 아래로 비켜 준다 */
+html.pump-local .layer { padding-top: var(--bar, 68px); }
+html.pump-local .layer-full { padding-top: 0; }
+html.pump-local .wizard .whead { min-height: calc(var(--bar, 68px) - 8px); padding-right: 214px; }
+html.pump-local #toast { left: 530px; max-width: 1040px; }
+.pumprow { flex: none; height: 96px; padding: 0 12px 0 16px; display: flex; align-items: center; gap: 20px; }
+.pumprow .pstate { flex: none; min-width: 178px; }
+.pumprow .word { display: flex; align-items: center; gap: 10px; font-size: 30px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.pumprow .ppower { flex: none; min-width: 108px; font-size: 40px; font-weight: 700; text-align: right; white-space: nowrap; }
+.pumprow .ppower small { font-size: 22px; color: var(--muted); font-weight: 500; margin-left: 6px; }
+.pumprow .ptext { flex: 1; min-width: 0; }
+.pumprow .ptext > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pumprow .l2 { color: var(--muted); }
+.pumprow .ptext > .two { white-space: normal; word-break: keep-all; }
+.pumprow .ptext > div:empty { display: none; }
+.pumprow .btn:disabled, .halted .btn:disabled { opacity: 1; color: var(--muted); } /* 남은 시간은 또렷이 읽혀야 한다 */
+.pumprow .btn { flex: none; min-width: 190px; }
+.pumprow.on .word, .pumprow.standby .word { color: var(--green); }
+.pumprow.wait .word { color: var(--amber); }
+.pumprow.off .word { color: var(--muted); }
+.pumprow.stopped { border-color: var(--amber); } .pumprow.stopped .word { color: var(--amber); }
+.pumprow.bad { border-color: var(--red); } .pumprow.bad .word { color: var(--red); }
+.pumpopts { display: grid; grid-template-columns: auto 1fr 1fr; gap: 16px; }
+.pumpopts .field { min-height: 66px; }
+.pumpopts .field:disabled { opacity: .5; }
+.pumpopts .seg button { min-width: 100px; }
+.pumpopts .already { padding: 0 24px; min-height: 64px; display: flex; align-items: center; color: var(--green); font-weight: 700; white-space: nowrap; }
+.goal { text-align: left; }
+.goal .g1 { display: flex; justify-content: space-between; gap: 10px; white-space: nowrap; }
+.goal .g1 .num { font-weight: 700; }
+.goal .bar { margin-top: 6px; height: 16px; border-radius: 8px; background: var(--panel2); overflow: hidden; }
+.goal .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+.halted { padding: 12px 18px; border-radius: 12px; background: var(--panel2); border: 2px solid var(--line); display: flex; align-items: center; gap: 18px; }
+.halted.auto { border-color: var(--amber); background: var(--amber-bg); }
+.halted .s1 { font-size: 28px; font-weight: 700; }
+.halted .s2 { font-size: 24px; font-weight: 600; }
+.halted .sbtns { flex: none; }
+#pump-alert { position: absolute; inset: 0; z-index: 75; padding: calc(var(--bar, 68px) + 8px) 24px 20px; background: #7a1115; display: flex; align-items: center; justify-content: center; text-align: center; }
+.alertbox { display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.alertbox .t1 { font-size: 40px; font-weight: 700; }
+.alertbox .t2 { padding: 14px 34px; border-radius: 16px; background: #fff; color: #a3060c; font-size: 46px; font-weight: 800; line-height: 1.25; }
+.alertbox .t3 { font-size: 28px; font-weight: 600; }
+.alertbox .t4 { font-size: 24px; color: #ffd0d1; }
+.vals { display: flex; justify-content: center; gap: 40px; }
+.vals > div { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; }
+.vals b { font-size: 36px; font-variant-numeric: tabular-nums; }
+.alertbox .muted { color: #ffd0d1; }
+.step.two { padding: 8px 14px; min-height: 80px; }
+.step.two .txt { word-break: keep-all; }
+.step.two .txt b { font-size: 24px; }
+.step.bad .no { background: var(--amber); color: #04121f; }
+.step .btn { min-width: 170px; }
+.btn.check2 { min-width: 0; color: var(--muted); }
+.btn.check2.on { background: var(--accent-dim); color: #fff; }
+.btn.check2.changed { box-shadow: inset 0 0 0 3px var(--amber); }
+.opbox { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; text-align: center; }
+.opmsg { font-size: 34px; font-weight: 700; line-height: 1.3; }
+.opsteps { text-align: left; font-size: 26px; line-height: 1.6; }
+.opleft { font-size: 26px; } .opleft b { font-size: 34px; }
+.opbtns { justify-content: center; gap: 28px; }
+
 /* 세로로 든 휴대폰: 큰 숫자만 보는 간단 화면 (본체 화면에는 나오지 않는다) */
 #portrait { display: none; }
 html.portrait { overflow: auto; }
@@ -319,12 +402,12 @@ html.portrait.simple #app { display: none; }
 #portrait .pstate.ok { color: var(--green); } #portrait .pstate.bad { background: var(--red); color: #fff; } #portrait .pstate.test { background: var(--green-bg); color: var(--green); }
 #portrait .pclock { margin-left: auto; font-variant-numeric: tabular-nums; }
 #portrait .palarms { margin-bottom: 3vw; padding: 2vw 3vw; border-radius: 2vw; background: var(--red-bg); color: #ffd0d1; font-weight: 600; }
-#portrait .ptiles { display: grid; grid-template-columns: 1fr 1fr; gap: 2.4vw; }
+#portrait .ptiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.4vw; }
 #portrait .ptile { padding: 2.4vw 3vw; border-radius: 2.4vw; background: var(--panel); border: 1px solid var(--line); }
 #portrait .ptile.missing { border-color: var(--amber); }
 #portrait .pname { color: var(--muted); font-weight: 600; }
-#portrait .pvalue { font-size: 11vw; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-#portrait .pvalue small { font-size: 4vw; color: var(--muted); font-weight: 500; margin-left: 1.2vw; }
+#portrait .pvalue { font-size: 9.5vw; line-height: 1.15; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#portrait .pvalue small { font-size: 3.6vw; color: var(--muted); font-weight: 500; margin-left: .6vw; }
 #portrait .pwhy { color: var(--amber); min-height: 1.4em; }
 #portrait .phint { margin: 4vw 0 3vw; color: var(--muted); }
 #portrait .pbtn { width: 100%; min-height: 14vw; border-radius: 2.4vw; background: var(--panel2); border: 1px solid var(--line); font-size: 4.8vw; font-weight: 600; color: var(--text); }

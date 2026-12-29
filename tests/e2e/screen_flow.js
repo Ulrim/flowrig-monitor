@@ -5,6 +5,7 @@
 // 사용: 모의 모드로 프로그램을 띄운 뒤
 //   node tests/e2e/screen_flow.js [주소] [화면 갈무리 폴더]
 // 고장 스위치(FLOWRIG_SIM_WIRE_BREAK=PT1 등)를 켜고 띄웠으면 경보 화면 쪽을 대신 확인한다.
+// E2E_PUMP=1 이면 대신 펌프 화면(pump_flow.js)을 확인한다. tools/run_e2e.sh --pump 가 이렇게 부른다.
 // Node.js와 Playwright(chromium)가 필요하다. pytest에는 포함되지 않는다.
 // 주의: 시험 기록을 만들고 지우며 설정을 잠깐 바꿨다가 되돌린다. 모의 모드의 빈 자료 폴더에서만 돌릴 것.
 const { chromium } = require("playwright");
@@ -70,6 +71,9 @@ async function audit(page, where) {
   check(r.clipped.length === 0, `${where}: 내용이 잘림 ${r.clipped.join(", ")}`);
   check(r.overlap.length === 0, `${where}: 버튼 겹침 ${r.overlap.join(", ")}`);
   check(!r.nulls, `${where}: 화면에 값 아닌 글자 「${r.nulls}」`);
+  await shoot(page, where);
+}
+async function shoot(page, where) {
   if (shots) await page.screenshot({ path: `${shots}/${where.replace(/[^0-9A-Za-z가-힣]+/g, "_")}.png` });
 }
 
@@ -337,7 +341,8 @@ async function settingsTour(page) {
   for (const group of ["연결", "시스템", "설치·점검"]) {
     await page.settings(group, null);
     await audit(page, `설정 ${group}`);
-    check((await page.locator(".tile").count()) <= 7, `설정 ${group}의 항목이 7개를 넘음`);
+    // 설치·점검에는 「펌프 연결」이 더 있다
+    check((await page.locator(".tile").count()) <= (group === "설치·점검" ? 8 : 7), `설정 ${group}의 항목이 너무 많음`);
   }
   for (const [section, tile] of SECTIONS) {
     await page.settings(section, tile);
@@ -626,7 +631,7 @@ async function wideFlow(browser) {
   const faulty = status.alarms.length > 0;
   console.log(faulty ? `고장 스위치가 켜진 상태(경보 ${status.alarms.length}건)로 확인합니다.` : "정상 상태로 확인합니다.");
   const { ctx, page } = await open(browser, { width: 800, height: 480 });
-  const steps = [
+  const steps = process.env.E2E_PUMP ? require("./pump_flow.js")({ shoot, base, api, audit, open, check, sleep, page, browser, tour: () => settingsTour(page) }) : [
     ["모니터링", () => monitorFlow(page, faulty)],
     ["경보", () => alarmFlow(page, faulty)],
     ["키보드", () => keyboardFlow(page)],
@@ -647,7 +652,7 @@ async function wideFlow(browser) {
     if (only && !only.includes(name)) continue;
     const before = problems.length;
     try { await run(); } catch (e) {
-      problems.push(`${name}: 진행 중 멈춤 — ${String(e.message).split("\n").slice(0, 2).join(" ")} @ ${(String(e.stack).match(/screen_flow\.js:\d+/g) || []).slice(0, 2).join(" < ")}`);
+      problems.push(`${name}: 진행 중 멈춤 — ${String(e.message).split("\n").slice(0, 2).join(" ")} @ ${(String(e.stack).match(/(screen|pump)_flow\.js:\d+/g) || []).slice(0, 2).join(" < ")}`);
       if (shots) await page.screenshot({ path: `${shots}/멈춤_${name}.png` }).catch(() => {});
       // 다음 단계가 이어질 수 있게 열린 창을 닫고 처음 화면으로 돌아간다
       await page.reload().catch(() => {});

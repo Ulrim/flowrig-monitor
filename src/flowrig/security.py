@@ -15,6 +15,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import socket
+import time
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
@@ -109,6 +110,8 @@ class SecurityMiddleware:
                 is_ws, send, 400, "허용되지 않은 주소로 접속했습니다. 장치의 주소로 접속하세요."
             )
             return
+        # 요청이 도착한 때. 오래 기다린 '펌프 켜기'를 버리는 데 쓴다
+        scope["flowrig_received_at"] = time.monotonic()
         method = scope.get("method", "GET")
         mutating = not is_ws and method not in SAFE_METHODS
         if (is_ws or mutating) and not self.origin_matches(headers.get("origin"), host or ""):

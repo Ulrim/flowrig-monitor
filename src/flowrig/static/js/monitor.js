@@ -44,8 +44,10 @@
     if (mon.chart) mon.chart.destroy();
     mon.chart = FR.makeChart(plotBox, "clock");
     mon.head = head;
-    page.replaceChildren(cards, h("div", { class: "mon-lower" }, h("div", { class: "graphbox panel" }, head, plotBox), side));
+    FR.monPump = FR.pumpRow(); // 펌프를 연결했을 때만 보인다
+    page.replaceChildren(cards, FR.monPump, h("div", { class: "mon-lower" }, h("div", { class: "graphbox panel" }, head, plotBox), side));
     FR.drawMonitorHead();
+    FR.monPump.update();
   };
 
   FR.drawMonitorHead = function drawMonitorHead() {
@@ -80,6 +82,7 @@
     for (const key of [...BIG, ...SMALL]) {
       const c = mon.cards[key];
       c.value.textContent = v ? FR.qtext(key, v[key]) : "--";
+      c.value.classList.toggle("long", c.value.textContent.length > 5); // 물이 멈추면 차압이 "-0.001"처럼 길어질 수 있다
       c.unit.textContent = QUANT[key].unit();
       if (key === "cond_us") c.card.hidden = !FR.hasCond();
       const why = FR.whyMissing(key);

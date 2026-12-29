@@ -267,6 +267,43 @@ def test_update_script_waits_for_running_test(rig):
 
 
 @pytestmark_sh
+def test_update_script_waits_for_pump(rig):
+    """펌프가 꺼진 것이 확인되지 않으면 갱신하지 않는다. 받는 사이에 켜도 다시 보고 미룬다."""
+    api = rig.tmp / "api.json"
+    # 프로그램의 응답(curl)만 파일로 바꾸고 test_running은 실제 함수를 쓴다
+    del rig.hooks["test_running"]
+    rig.hooks["curl"] = f'cat "{api}"'
+    python = (
+        'mkdir -p "$1/.venv/bin" && '
+        f'printf \'#!/bin/sh\\nexec "{sys.executable}" "$@"\\n\' > "$1/.venv/bin/python"'
+        ' && chmod +x "$1/.venv/bin/python"'
+    )
+    subprocess.run(["bash", "-c", python, "x", str(rig.app)], check=True)
+    running = '{"test": null, "pump": {"blocks_update": true}}'
+    stopped = '{"test": null, "pump": {"blocks_update": false}}'
+    rig.release("v1.0.0")
+    api.write_text(running)
+    status = rig.run("--force")
+    assert status["result"] == "available" and "펌프를 끈 뒤에" in status["message"]
+    assert rig.installed == "v1" and rig.calls == []
+    # 구성 요소를 받는 동안 펌프를 켰다
+    api.write_text(stopped)
+    rig.hooks["install_deps"] = f"{python}; echo '{running}' > \"{api}\""
+    status = rig.run()
+    assert status["result"] == "available" and "펌프를 끈 뒤에" in status["message"]
+    assert rig.installed == "v1" and rig.restarts == 0 and rig.release_dirs == []
+    # 펌프가 꺼졌다
+    api.write_text(stopped)
+    rig.hooks["install_deps"] = python
+    assert rig.run()["result"] == "updated" and rig.installed == "v1.0.0"
+    # 되돌리기도 마찬가지다
+    api.write_text(running)
+    status = rig.run("--rollback")
+    assert status["result"] == "failed" and "펌프를 끈 뒤에" in status["message"]
+    assert rig.installed == "v1.0.0"
+
+
+@pytestmark_sh
 def test_update_script_respects_auto_off(rig):
     rig.release("v1.0.0")
     rig.hooks["auto_enabled"] = "false"

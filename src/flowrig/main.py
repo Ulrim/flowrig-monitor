@@ -11,6 +11,7 @@ import os
 import sqlite3
 import sys
 import threading
+from collections.abc import Callable
 
 import uvicorn
 from fastapi import FastAPI
@@ -27,6 +28,7 @@ from flowrig.config import (
 )
 from flowrig.convert import ChannelState
 from flowrig.network import lan_addresses
+from flowrig.pump_off import OffLoop, uses_mqtt
 from flowrig.runtime import Runtime
 from flowrig.storage import Storage
 
@@ -105,6 +107,22 @@ def create_error_app(detail: str) -> FastAPI:
     return app
 
 
+class Server(uvicorn.Server):
+    """끝내라는 신호를 받는 순간 펌프부터 끈다.
+
+    uvicorn은 신호를 받은 뒤 열린 연결이 끝나기를 먼저 기다리므로, 종료 절차에만 맡기면
+    그만큼 늦어진다.
+    """
+
+    on_exit: Callable[[], None] | None = None
+
+    def handle_exit(self, sig, frame) -> None:
+        if self.on_exit is not None:
+            # 신호 처리기 안에서 잠금을 기다리면 멈출 수 있어 따로 돌린다
+            threading.Thread(target=self.on_exit, name="flowrig-pump-exit", daemon=True).start()
+        super().handle_exit(sig, frame)
+
+
 def serve_storage_error(config, detail: str, duration: float | None) -> int:
     """안내 화면을 띄우고, 저장 파일이 열리게 되면 끝낸다(서비스가 정상으로 다시 띄운다).
 
@@ -119,6 +137,10 @@ def serve_storage_error(config, detail: str, duration: float | None) -> int:
             access_log=False,
         )
     )
+    pump_off = None
+    if config.pump.enabled and uses_mqtt(config.mode):
+        # 측정이 없으면 펌프를 감시할 수 없다. 꺼짐이 확인될 때까지 끄기를 되풀이한다
+        pump_off = OffLoop(config.pump.mqtt).start()
     recovered = threading.Event()
     stop = threading.Event()
 
@@ -144,6 +166,8 @@ def serve_storage_error(config, detail: str, duration: float | None) -> int:
         log.error("안내 화면을 띄우지 못했습니다: %s", exc)
     finally:
         stop.set()
+        if pump_off is not None:
+            pump_off.stop()
     return EXIT_RECOVERED if recovered.is_set() else EXIT_STORAGE
 
 
@@ -226,11 +250,12 @@ def main(argv: list[str] | None = None) -> int:
     restart_requested = threading.Event()
 
     def request_restart() -> None:
+        rt.pump.request_off("program_stop")
         restart_requested.set()
         server.should_exit = True
 
     app.state.request_restart = request_restart
-    server = uvicorn.Server(
+    server = Server(
         uvicorn.Config(
             app,
             host=config.server.host,
@@ -239,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             access_log=False,
         )
     )
+    server.on_exit = lambda: rt.pump.request_off("program_stop")
     if args.duration is not None:
         timer = threading.Timer(args.duration, lambda: setattr(server, "should_exit", True))
         timer.daemon = True

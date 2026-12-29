@@ -29,7 +29,7 @@
   }
 
   // ---------- 글자 다듬기 ----------
-  FR.fmt = (v, digits) => (v === null || v === undefined || Number.isNaN(v) ? "--" : Number(v).toFixed(digits));
+  FR.fmt = (v, digits) => (v === null || v === undefined || Number.isNaN(v) ? "--" : Number(v).toFixed(digits).replace(/^-(?=[0.]+$)/, "")); // "-0.00"은 "0.00"으로
   const pad2 = (FR.pad2 = (n) => String(n).padStart(2, "0"));
   FR.hms = (sec) => {
     if (sec === null || sec === undefined) return "--:--:--";
@@ -57,6 +57,7 @@
   FR.SERIES_KEYS = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us", "total_l"];
   FR.emptyBuf = () => Object.fromEntries([["t", []], ...FR.SERIES_KEYS.map((k) => [k, []])]);
   const savedForm = (() => { try { return JSON.parse(sessionStorage.getItem("flowrig.form")) || null; } catch (e) { return null; } })();
+  const emptyForm = (FR.EMPTY_FORM = { name: "", condition: "", note: "", minutes: 0, liters: 0 });
   const state = (FR.state = {
     page: "monitor",
     live: null,
@@ -68,9 +69,10 @@
     buf: FR.emptyBuf(),
     graphKind: "pressure",
     graphRange: 600,
-    form: savedForm || { name: "", condition: "", note: "" },
+    form: { ...emptyForm, ...savedForm },
     lastDone: null,
     promptedInterrupted: null,
+    finished: null, // 목표에 닿아 저절로 끝난 시험 { id, text }
     pendingReload: false,
     hist: { search: "", page: 0, total: 0, items: [], selId: null, detail: null, data: null, kind: "pressure", view: "graph", alarmPage: 0 },
     settings: { section: "alarms", pane: null, cal: { channel: "PT1", m4: null, m20: null } },

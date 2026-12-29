@@ -164,6 +164,70 @@ class SecurityConfig(_Model):
     pin_hash: str = Field("", max_length=300)
 
 
+class PumpMqttConfig(_Model):
+    """펌프 차단기 통신(Zigbee2MQTT)의 중계 주소. 이 장치 안의 것만 쓴다."""
+
+    host: str = Field("127.0.0.1", min_length=1, max_length=100)
+    port: int = Field(1883, ge=1, le=65535)
+    base_topic: str = Field("zigbee2mqtt", pattern=r"^[A-Za-z0-9_-]+$", max_length=40)
+    device: str = Field("flowrig_pump", pattern=r"^[A-Za-z0-9_-]+$", max_length=40)
+
+
+class PumpSimConfig(_Model):
+    """모의 모드에서 차단기·펌프의 고장을 흉내 내는 스위치(mode: sim일 때만 쓰임)."""
+
+    unreachable: bool = False  # 차단기가 대답하지 않는다
+    ignore_commands: bool = False  # 명령은 받지만 켜지거나 꺼지지 않는다
+    keeps_running: bool = False  # 꺼졌다고 알리지만 펌프는 계속 돈다(접점이 붙음)
+    dry_run: bool = False  # 돌지만 물이 흐르지 않는다
+    standby: bool = False  # 전원은 켜졌지만 펌프 스스로 멈춰 있다
+    delay_s: float = Field(0.2, ge=0, le=60)  # 명령·대답이 걸리는 시간
+    # 차단기 자체 타이머의 동작: standard(0.1초 단위), tuya(초 단위, 끝나면 뒤집힘), none
+    firmware: Literal["standard", "tuya", "none"] = "none"
+
+
+class PumpConfig(_Model):
+    """펌프(전동 차단기) 켜고 끄기와 자동 정지 기준.
+
+    enabled와 ieee_address는 화면의 '차단기 연결하기'가 적는다(손으로 켜지 않는다).
+    """
+
+    enabled: bool = False
+    ieee_address: str = Field("", pattern=r"^(0x[0-9a-f]{16})?$")
+    mqtt: PumpMqttConfig = Field(default_factory=PumpMqttConfig)
+
+    # --- 자동 정지 기준. 압력은 bar(화면에서는 표시 단위) ---
+    # 이 펌프는 최대 4.0 kgf/cm² 근처까지만 오르므로 압력 경보(5 kgf/cm²)와 따로 둔다
+    stop_pressure_bar: float = Field(3.432328, gt=0, le=9.80665)  # 3.5 kgf/cm²
+    stop_pressure_delay_s: float = Field(2, ge=0, le=30)
+    stop_on_temp: bool = True
+    stop_temp_c: float | None = Field(None, gt=0, le=100)  # 비우면 수온 경보 기준을 따른다
+    stop_temp_delay_s: float = Field(10, ge=0, le=300)
+    stop_on_no_flow: bool = True
+    no_flow_lpm: float = Field(0.5, gt=0, le=25)  # 이보다 적으면 '물이 흐르지 않음'
+    start_grace_s: float = Field(60, ge=10, le=300)  # 켠 뒤 첫 물이 나올 때까지 기다리는 시간
+    no_flow_delay_s: float = Field(15, ge=5, le=300)  # 물이 흐르다 끊긴 뒤 멈출 때까지
+    stop_on_pressure_sensor: bool = True
+    pressure_sensor_delay_s: float = Field(5, ge=1, le=60)
+    stop_on_flow_sensor: bool = True
+    flow_sensor_delay_s: float = Field(10, ge=1, le=120)
+    stop_on_temp_sensor: bool = False
+    temp_sensor_delay_s: float = Field(30, ge=1, le=300)
+    stop_on_dp: bool = False  # 차압은 필터 시험의 정상적인 끝이라 경보만 낸다
+    stop_dp_delay_s: float = Field(10, ge=0, le=300)
+    volume_unknown_delay_s: float = Field(10, ge=1, le=120)  # 목표 유량이 있는데 셀 수 없을 때
+    # --- 펌프 특성 ---
+    running_w: float = Field(30, gt=0, le=2000)  # 이 이상이면 '운전 중', 아래면 '대기'
+    min_off_s: float = Field(30, ge=10, le=300)  # 끈 뒤 다시 켤 때까지(인버터 보호)
+    sim: PumpSimConfig = Field(default_factory=PumpSimConfig)
+
+    @model_validator(mode="after")
+    def _check_device(self) -> PumpConfig:
+        if self.enabled and not self.ieee_address:
+            raise ValueError("pump.enabled를 켜려면 차단기 주소(ieee_address)가 있어야 합니다")
+        return self
+
+
 class Config(_Model):
     mode: Literal["real", "sim"] = "real"
     data_dir: Path = Path("/var/lib/flowrig")  # flowrig.db와 export/가 놓이는 곳
@@ -179,6 +243,7 @@ class Config(_Model):
     cloud: CloudConfig = Field(default_factory=CloudConfig)
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
+    pump: PumpConfig = Field(default_factory=PumpConfig)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property
@@ -245,9 +310,37 @@ INSTALL_LEVEL_KEYS = (
     "cloud.viewer_url",
     "security",
     "sim",
+    # 어느 차단기를 쓰는가는 화면의 '차단기 연결하기'만 바꾼다(백업에서도 되살리지 않는다)
+    "pump.enabled",
+    "pump.ieee_address",
+    "pump.mqtt",
+    "pump.sim",
 )
 # 시험 중에는 바꿀 수 없는 채널 항목(측정값이 시험 도중에 달라진다)
 CHANNEL_CALIBRATION_FIELDS = ("min", "max", "unit", "cal_gain", "cal_offset_mA", "zero", "low_cut")
+
+
+# 펌프를 쓰는 장치의 측정 주기 상한. 측정이 뜸하면 자동 정지가 그만큼 늦는다
+PUMP_MAX_SAMPLE_INTERVAL_S = 2.0
+# 펌프를 지키는 판단이 기대는 설정. 하나라도 틀리면 실제로는 위험한데 화면에는 정상으로 보인다
+PUMP_GUARD_FIELDS = (
+    "mode",
+    "sample_interval_s",
+    "serial",
+    "modbus_ai",
+    "channels",
+    "temperature",
+    "alarms",
+    "pump",
+)
+
+
+def pump_guard_changes(old: Config, new: Config, skip: tuple[str, ...] = ()) -> list[str]:
+    """펌프 자동 정지에 영향을 주는 설정 묶음 가운데 달라진 것들.
+
+    항목을 하나하나 적지 않고 묶음째 비교한다. 새 항목이 생겨도 빠뜨리지 않는다.
+    """
+    return [f for f in PUMP_GUARD_FIELDS if f not in skip and getattr(old, f) != getattr(new, f)]
 
 
 def _dig(config: Config, dotted: str) -> object:
@@ -313,6 +406,7 @@ _KOREAN_LIMITS = {
     "string_too_long": ("max_length", "{}자 이하여야 합니다"),
     "string_too_short": ("min_length", "{}자 이상이어야 합니다"),
     "too_long": ("max_length", "{}개 이하여야 합니다"),
+    "string_pattern_mismatch": ("pattern", "형식이 맞지 않습니다"),
 }
 
 
@@ -384,12 +478,21 @@ def load_config(path: str | os.PathLike) -> Config:
         raise ConfigError(f"{path}: {exc}") from exc
 
 
+def config_file_data(config: Config) -> dict:
+    """파일에 적을 내용. 펌프를 쓰지 않으면 pump 묶음을 아예 적지 않는다.
+
+    모르는 항목을 거부하는 옛 판으로 되돌아가도(갱신 실패 등) 설정을 읽을 수 있게 하려는 것이다.
+    """
+    data = config.model_dump(mode="json", by_alias=True)
+    if config.pump == PumpConfig():
+        data.pop("pump")
+    return data
+
+
 def save_config(config: Config, path: str | os.PathLike) -> None:
     """설정을 저장한다. 임시 파일에 쓴 뒤 바꿔치기해 도중에 꺼져도 깨지지 않게 한다."""
     path = Path(path)
-    text = yaml.safe_dump(
-        config.model_dump(mode="json", by_alias=True), allow_unicode=True, sort_keys=False
-    )
+    text = yaml.safe_dump(config_file_data(config), allow_unicode=True, sort_keys=False)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:

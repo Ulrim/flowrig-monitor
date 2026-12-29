@@ -40,9 +40,17 @@
     // 알림 띠: 가장 급한 것 하나만 보여 준다
     let band = null;
     const storage = (live && live.storage) || {};
-    if (alarms.length) {
-      const first = alarms[alarms.length - 1];
-      band = { cls: "alarm", text: first.message + (alarms.length > 1 ? `  외 ${alarms.length - 1}건` : ""), go: "조치 보기 ›", act: () => FR.openAlarms("now") };
+    const danger = FR.pumpDanger();
+    // 펌프가 자동으로 멈춘 것은 사람이 확인해야 풀리므로 다른 경보보다 앞에 둔다
+    const pumpAuto = alarms.find((a) => a.code.startsWith("PUMP_AUTO_"));
+    if (danger) {
+      band = { cls: "alarm blink", text: danger, go: FR.isLocal ? "크게 보기 ›" : "조치 보기 ›", act: () => (FR.isLocal ? FR.expandPumpAlert() : FR.openAlarms("now")) };
+    } else if (alarms.length) {
+      const first = pumpAuto || alarms[alarms.length - 1];
+      const mine = pumpAuto && FR.isLocal && FR.pump() && FR.pump().auto_stop;
+      band = { cls: "alarm", text: first.message + (alarms.length > 1 ? `  외 ${alarms.length - 1}건` : ""), go: mine ? "까닭 확인 ›" : "조치 보기 ›", act: () => (mine ? FR.pumpAck() : FR.openAlarms("now")) };
+    } else if (state.finished) {
+      band = { cls: "info", text: state.finished.text, go: "결과 보기 ›", act: FR.showFinished };
     } else if (!stale && storage.recovered_from) {
       band = { cls: "warn", text: "기록 파일이 손상되어 새 파일로 기록을 시작했습니다", go: "자세히 ›", act: ackRecovery };
     } else if (!stale && clockBad()) {
@@ -61,7 +69,9 @@
       $("#band-go").textContent = band.go;
       bandAction = band.act;
     }
-    if (wasHidden !== el.hidden) requestAnimationFrame(FR.drawMonitorGraph);
+    const hadPump = document.documentElement.classList.contains("has-pump");
+    FR.updatePump();
+    if (wasHidden !== el.hidden || hadPump !== !!FR.pump()) requestAnimationFrame(FR.drawMonitorGraph);
   };
 
   async function ackRecovery() {
@@ -101,9 +111,26 @@
     FR.promptInterrupted();
     FR.offerSetup();
     updateDown();
+    askStatus();
     updatePortrait();
     maybeReload();
     maybeDim();
+  }
+
+  // ---------- 값이 뜸할 때 ----------
+  // 연결은 살아 있는데 새 값이 오지 않으면(저장이 막힘) 직접 물어본다. 펌프 상태와 경보가 늦지 않게
+  let asking = false;
+  async function askStatus() {
+    if (asking || !FR.pump() || !state.connected || performance.now() - state.lastMsgAt < 2500) return;
+    asking = true;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 2500);
+    const before = state.lastMsgAt;
+    try {
+      const msg = await (await fetch("/api/status", { signal: ctl.signal })).json();
+      // 묻는 사이에 새 값이 왔으면 그쪽이 낫다. 측정이 멈춘 것이면 '값이 오지 않음'으로 남긴다
+      if (state.connected && state.lastMsgAt === before && msg.alarms && msg.last_sample_age_s < 3) onMessage(msg);
+    } catch (e) { /* 다음 번에 다시 */ } finally { clearTimeout(timer); asking = false; }
   }
 
   // ---------- 연결 끊김 안내 ----------
@@ -117,7 +144,7 @@
     down.hidden = !show;
     if (!show) return;
     $("#down-sec").textContent = `끊긴 지 ${sec < 90 ? Math.round(sec) + "초" : Math.round(sec / 60) + "분"}`;
-    $("#down-detail").textContent = fatalText || "몇 분이 지나도 그대로면 관리자에게 알려 주세요. 전원을 그냥 뽑지는 마세요.";
+    $("#down-detail").textContent = (FR.pump() && FR.isLocal ? "펌프가 돌고 있으면 차단기 손잡이를 직접 내리세요. " : "") + (fatalText || "몇 분이 지나도 그대로면 관리자에게 알려 주세요. 전원을 그냥 뽑지는 마세요.");
     if (performance.now() - lastProbe > 5000) {
       lastProbe = performance.now();
       // 프로그램은 떠 있는데 저장 장치를 못 여는 경우, 그 까닭을 받아 보여 준다
@@ -155,6 +182,8 @@
   document.addEventListener("pointerdown", (ev) => {
     lastTouch = performance.now();
     if (!dimmed) return;
+    // 「펌프 정지」만은 어두워진 화면에서도 첫 손길에 눌린다
+    if (ev.target.closest && ev.target.closest("#pump-stop")) { wake(); return; }
     // 어두워진 화면을 깨우는 첫 손길은 아무 버튼도 누르지 않게 삼킨다
     swallowUntil = performance.now() + 800;
     ev.preventDefault();
@@ -169,7 +198,9 @@
   function onMessage(msg) {
     const prevUnit = state.live && state.live.pressure_unit;
     const hadAlarms = state.live ? state.live.alarms.length : 0;
+    const prev = state.live;
     state.live = msg;
+    FR.noticeFinished(prev, msg);
     // 프로그램이 새 버전으로 바뀌었으면 화면 파일도 새로 읽어야 한다(한가할 때)
     if (state.build !== undefined && msg.build !== state.build) state.pendingReload = true;
     else state.build = msg.build;
@@ -228,6 +259,11 @@
     const height = Math.max(720, Math.min(800, Math.round((1280 * window.innerHeight) / window.innerWidth)));
     app.style.height = height + "px";
     const s = Math.min(window.innerWidth / 1280, window.innerHeight / height);
+    // 「펌프 정지」는 실제 화면에서 64px보다 작아지면 안 된다. 줄여 보이는 화면은 세로가 720보다
+    // 길게 잡혀 있어(800×480이면 768) 상단이 두꺼워져도 아래 내용이 들어간다
+    const bar = Math.max(68, Math.min(104, Math.ceil(64 / s) + 1));
+    document.documentElement.style.setProperty("--bar", bar + "px");
+    document.documentElement.classList.toggle("tall-bar", bar > 90);
     if (portrait) {
       // 세로로 든 휴대폰: 화면을 위쪽에 붙이고 아래에 안내를 둔다
       app.style.top = "0";
@@ -255,6 +291,7 @@
     box.replaceChildren(
       h("div", { class: "phead" },
         h("span", { class: "pstate " + (stale ? "bad" : alarms.length ? "bad" : "ok") }, $("#status-text").textContent),
+        FR.pump() ? h("span", { class: "pstate" + (FR.pump().stop_fail ? " bad" : "") }, `펌프 ${FR.pumpView().word}`) : null,
         live && live.test && !stale ? h("span", { class: "pstate test" }, `시험 중 ${FR.hms(live.test.elapsed_s)}`) : null,
         h("span", { class: "pclock" }, $("#clock").textContent)),
       alarms.length ? h("div", { class: "palarms" }, alarms.slice(-3).map((a) => h("div", {}, a.message))) : null,

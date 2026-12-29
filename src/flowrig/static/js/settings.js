@@ -8,12 +8,14 @@
   // 왼쪽 메뉴. 칸이 하나뿐인 묶음은 바로 그 칸이 열린다.
   const SECTIONS = [
     { id: "alarms", label: "경보 기준", pane: "alarms" },
+    { id: "pump", label: "펌프", pane: "pumplimits", when: () => !!FR.pump() }, // 펌프를 연결했을 때만
     { id: "display", label: "화면", pane: "display" },
     { id: "connect", label: "연결", items: ["wifi", "cloud", "lan"], desc: "와이파이, 인터넷 저장, 다른 기기에서 보기" },
     { id: "time", label: "날짜·시각", pane: "time" },
     { id: "system", label: "시스템", items: ["info", "power", "backup", "update", "lock", "help"], desc: "장치 정보, 끄기, 백업, 업데이트, 잠금, 도움말" },
-    { id: "install", label: "설치·점검", items: ["setup", "ranges", "zero", "temp", "comm", "current", "faults"], desc: "장치를 처음 설치하거나 센서를 바꿨을 때 쓰는 곳입니다. 평소에는 건드리지 않습니다." },
+    { id: "install", label: "설치·점검", items: ["setup", "ranges", "zero", "temp", "comm", "current", "faults", "pumpset"], desc: "장치를 처음 설치하거나 센서를 바꿨을 때 쓰는 곳입니다. 평소에는 건드리지 않습니다." },
   ];
+  const sections = () => SECTIONS.filter((s) => !s.when || s.when());
   const PANES = (FR.PANES = {}); // id → { title, desc, build(ctx) }
 
   // ---------- 칸 올리기 ----------
@@ -24,6 +26,7 @@
     let alive = true;
     const actions = h("div", { class: "pactions" });
     const body = h("div", { class: "pbody" });
+    const leavers = [];
     const mount = { guard: null };
     const ctx = {
       body, actions, wizard: !!opt.wizard,
@@ -32,12 +35,13 @@
       every(fn, ms) { const run = () => { if (alive) fn(); }; run(); timers.push(setInterval(run, ms)); },
       later(fn, ms) { timers.push(setTimeout(() => { if (alive) fn(); }, ms)); },
       setGuard(g) { mount.guard = g; },
+      onLeave(fn) { leavers.push(fn); }, // 칸을 떠날 때 한 번 부른다
       rebuild() { if (!alive) return; mount.destroy(); Object.assign(mount, FR.mountPane(id, container, opt)); if (opt.onRebuild) opt.onRebuild(mount); },
     };
     const pane = PANES[id];
     const back = opt.onBack ? h("button", { class: "btn back", onclick: opt.onBack }, "‹ 뒤로") : null;
     container.replaceChildren(h("div", { class: "phead" }, back, h("div", { class: "title" }, pane.title), actions), body);
-    mount.destroy = () => { alive = false; for (const t of timers) { clearInterval(t); clearTimeout(t); } timers.length = 0; };
+    mount.destroy = () => { if (alive) for (const fn of leavers) fn(); alive = false; for (const t of timers) { clearInterval(t); clearTimeout(t); } timers.length = 0; };
     Promise.resolve().then(() => pane.build(ctx)).catch((e) => {
       if (!alive) return;
       body.replaceChildren(h("div", { class: "muted center" }, h("div", {}, "이 화면을 불러오지 못했습니다."), h("div", { class: "note" }, e.message || String(e)),
@@ -78,12 +82,21 @@
     await go(section, pane || null);
   };
 
+  const drawMenu = (menu, current) => menu.replaceChildren(...sections().map((s) => h("button", { class: s.id === current ? "on" : "", onclick: () => go(s.id, null) }, s.label)));
+  // 펌프를 연결하거나 끊으면 메뉴의 「펌프」가 생기거나 없어진다. 보던 칸은 건드리지 않는다
+  FR.pumpToggled = () => {
+    const menu = $("#page-settings .smenu");
+    if (state.page !== "settings" || !menu) return;
+    if (st.section === "pump" && !FR.pump()) FR.buildSettings(); else drawMenu(menu, st.section);
+  };
+
   FR.buildSettings = function buildSettings() {
     unmount();
     gen++;
     const page = $("#page-settings");
-    const sec = SECTIONS.find((s) => s.id === st.section) || SECTIONS[0];
-    const menu = h("div", { class: "smenu" }, SECTIONS.map((s) => h("button", { class: s.id === sec.id ? "on" : "", onclick: () => go(s.id, null) }, s.label)));
+    const sec = sections().find((s) => s.id === st.section) || SECTIONS[0];
+    const menu = h("div", { class: "smenu" });
+    drawMenu(menu, sec.id);
     const pane = h("div", { class: "spane panel" });
     page.replaceChildren(menu, pane);
     const paneId = sec.pane || st.pane;
@@ -115,7 +128,7 @@
   // 초안을 들고 있다가, 저장할 때 최신 설정을 새로 받아 이 칸의 항목만 덮어써 보낸다.
   //   read(cfg) → 이 칸의 값만 담은 객체,  write(cfg, draft) → cfg에 덮어쓰기
   //   changes(orig, draft) → ["수온 높음 40 → 30 ℃", ...]
-  FR.makeDraft = function makeDraft(ctx, cfg, { read, write, changes, ask }) {
+  FR.makeDraft = function makeDraft(ctx, cfg, { read, write, changes, ask, guarded = true }) {
     const orig = read(cfg);
     const draft = JSON.parse(JSON.stringify(orig));
     const dirty = () => JSON.stringify(draft) !== JSON.stringify(orig);
@@ -138,6 +151,8 @@
     const undoBtn = h("button", { class: "btn", onclick: () => ctx.rebuild() }, "되돌리기");
     const touch = () => { saveBtn.disabled = undoBtn.disabled = !dirty(); };
     ctx.actions.append(undoBtn, saveBtn);
+    // 자동 정지가 믿는 값들이라, 펌프를 연결한 장치의 센서·경보 기준은 다른 기기에서 저장할 수 없다
+    if (guarded && FR.pump() && !FR.isLocal) saveBtn.replaceWith(h("div", { class: "note warn" }, FR.FAR_NOTE));
     ctx.setGuard({ dirty, save, changes: () => changes(orig, draft) });
     touch();
     return { orig, draft, dirty, touch };
@@ -166,17 +181,17 @@
             h("div", { class: "grow" }, h("div", {}, label), h("div", { class: "note" }, desc)),
             FR.numField(label, () => shown(key, f), (v) => { d.draft[key] = f === 1 ? v : Number((v / f).toPrecision(7)); }, { unit, min, max, onChange: d.touch, changed: () => d.draft[key] !== d.orig[key] }),
             h("span", { class: "unit" }, unit)))),
-        note ? h("div", { class: "note" }, note) : null);
+        note ? h("div", { class: "note" }, typeof note === "function" ? note() : note) : null);
     };
   }
   PANES.alarms = {
     title: "경보 기준", desc: "수온·유량·차압·압력의 경보 기준",
     build: thresholdPane((pl, pf) => [
-      ["temp_high_c", "수온 높음", "물 온도가 이보다 높으면 알립니다 (펌프 허용 수온 45 ℃)", "℃", 0, 100],
+      ["temp_high_c", "수온 높음", "물 온도가 이보다 높으면 알립니다 (펌프 설명서의 허용 수온보다 낮게)", "℃", 0, 100],
       ["flow_low_lpm", "유량 낮음", "시험 중에 유량이 이보다 낮으면 알립니다", "L/min", 0, 1000],
       ["dp_high_bar", "차압 높음", "필터 앞뒤의 압력 차이가 이보다 크면 알립니다", pl, 0.001, 10000, pf],
       ["p_in_high_bar", "전단 압력 높음", "필터 앞의 압력이 이보다 높으면 알립니다", pl, 0.001, 10000, pf],
-    ], "경보 기준을 저장할까요?", "경보는 화면에만 나오고 소리는 나지 않습니다. 값이 5초 넘게 정상이면 저절로 풀립니다."),
+    ], "경보 기준을 저장할까요?", () => "경보는 화면에만 나오고 소리는 나지 않습니다. 값이 5초 넘게 정상이면 저절로 풀립니다." + (FR.pump() ? " 펌프가 멈추는 기준은 왼쪽 「펌프」에서 정합니다." : "")),
   };
   PANES.faults = {
     title: "고장 판정 기준", desc: "센서 단선·응답 없음으로 보는 기준",
@@ -197,6 +212,7 @@
       const [cfg, bright] = await Promise.all([api.get("/api/config"), api.get("/api/system/brightness").catch(() => ({ available: false }))]);
       if (!ctx.alive()) return;
       const d = FR.makeDraft(ctx, cfg, {
+        guarded: false,
         ask: "압력 표시 단위를 저장할까요?",
         read: (c) => ({ unit: c.display.pressure_unit }),
         write: (c, draft) => { c.display.pressure_unit = draft.unit; },

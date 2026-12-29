@@ -58,7 +58,7 @@
         last ? h("button", { class: "btn tall primary", onclick: FR.once(async () => { if (await mark(false)) { FR.toast("처음 설정을 마쳤습니다"); close(); } }) }, "완료")
           : h("button", { class: "btn tall primary", onclick: () => move(i + 1) }, "다음 ›"));
     }
-    closeWin = Keyboard.openLayer(win, "layer-solid");
+    closeWin = Keyboard.openLayer(win, "layer-solid layer-full");
     show();
   };
 

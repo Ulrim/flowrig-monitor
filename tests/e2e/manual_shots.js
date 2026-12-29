@@ -1,8 +1,9 @@
 // 사용설명서에 넣는 화면 그림을 만든다(docs/img/*.png).
-// 모의 프로그램을 스스로 띄우고(정상 → 경보 상태 → 시험 중 꺼짐) 본체 화면 크기(800×480, 터치)로 눌러 가며 찍는다.
+// 모의 프로그램을 스스로 띄우고(정상 → 경보 상태 → 시험 중 꺼짐 → 펌프) 본체 화면 크기(800×480, 터치)로 눌러 가며 찍는다.
 //
 // 사용:  node tests/e2e/manual_shots.js [그림 폴더=docs/img] [포트=8136]
 //        (보통은 tools/run_e2e.sh --shots 로 부른다)
+// 일부만: ONLY=pump (normal, faulty, interrupted, pump 가운데 골라 쉼표로 잇는다)
 // 환경 변수: PYTHON(기본 .venv/bin/python), FLOWRIG_SHOT_SCALE(기본 2: 1600×960 그림)
 // Node.js와 Playwright(chromium)가 필요하다. 임시 폴더의 설정·자료만 쓰고 끝나면 지운다.
 const { chromium } = require("playwright");
@@ -195,16 +196,132 @@ async function interrupted(browser) {
   if (t) await api("POST", `/api/tests/${t.id}/stop`);
 }
 
+// ---------- 4. 펌프: 연결하기부터 자동 정지까지. 모의 차단기를 쓰고 기다리는 시간은 실제와 같다 ----------
+async function pump(browser) {
+  await stopSim();
+  fs.rmSync(path.join(work, "data"), { recursive: true, force: true });
+  await startSim();
+  await api("POST", "/api/system/setup", { done: true });
+  const sim = (body) => api("POST", "/api/sim/pump", body);
+  const state = async () => (await api("GET", "/api/status")).pump;
+  const until = async (what, test, ms = 60000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) if (await test()) return;
+    throw new Error("기다려도 되지 않음: " + what);
+  };
+  const page = await open(browser);
+  const sees = (sel, text) => async () => (await page.locator(sel).count()) > 0 && (await page.locator(sel).first().innerText()).includes(text);
+  const go = (tab) => page.tap1(`.tab[data-page=${tab}]`);
+  const step = (name) => page.locator(".step", { hasText: name }).locator("button").first().tap();
+
+  // 차단기 연결하기와 확인
+  await go("settings");
+  await page.settings("설치·점검", "펌프 연결");
+  await page.shot("70_펌프_연결_전");
+  await page.tapText("차단기 연결하기", "#page-settings");
+  await until("찾는 중", sees(".opbox", "길게 누르세요"));
+  await page.shot("71_펌프_차단기_찾는_중");
+  await until("연결됨", sees(".steps", "연결됨"));
+  await step("켜고 끄기 확인");
+  await page.waitForTimeout(300);
+  await page.tapText("확인 시작", "#overlay");
+  await until("돌았나요", sees(".opbox", "예, 돌아요"), 90000);
+  await until("전력", async () => (await state()).activity === "running");
+  await page.waitForTimeout(3000);
+  await page.shot("72_펌프_돌았나요");
+  await page.tapText("예, 돌아요", ".opbox");
+  await until("멈췄나요", sees(".opbox", "예, 멈췄어요"));
+  await page.tapText("예, 멈췄어요", ".opbox");
+  await until("확인 끝", sees("#page-settings", "돌고 멈추는 것을 확인했습니다"));
+  await sim({ firmware: "tuya" }); // 이 기종에서 예상하는 결과(사용 못 함)
+  await step("자체 타이머");
+  await page.waitForTimeout(300);
+  await page.tapText("확인 시작", "#overlay");
+  await until("타이머 결과", sees(".steps", "사용 못 함"), 200000);
+  await until("꺼짐", async () => (await state()).state === "off");
+  await page.waitForTimeout(800);
+  await page.shot("73_펌프_연결_확인_끝");
+
+  // 자동 정지 기준
+  await page.settings("펌프");
+  await page.shot("74_설정_펌프_멈추는_때");
+  await page.tapText("시간·전력", "#page-settings");
+  await page.shot("75_설정_펌프_시간_전력");
+
+  // 켜고 끄기
+  await go("monitor");
+  await until("켤 수 있음", async () => (await state()).can_start);
+  await page.waitForTimeout(1200);
+  await page.tapText("펌프 켜기", ".pumprow");
+  await page.shot("76_펌프_켜기_확인");
+  await page.tapText("펌프 켜기", "#overlay");
+  await until("운전 중", async () => (await state()).activity === "running");
+  await page.waitForTimeout(40000);
+  await page.shot("77_펌프_운전_중");
+
+  // 물이 끊겨 자동으로 멈춤
+  await sim({ dry_run: true });
+  await until("자동 정지", async () => { const p = await state(); return p.need_ack && p.state === "off"; });
+  await page.waitForTimeout(1200);
+  await page.shot("78_펌프_자동_정지");
+  await page.tapText("까닭 확인", ".pumprow");
+  await page.shot("79_펌프_자동_정지_까닭");
+  await sim({ dry_run: false });
+  await page.tapText("확인했습니다", "#overlay");
+
+  // 펌프와 함께 시험하기
+  await page.evaluate(() => sessionStorage.setItem("flowrig.form", JSON.stringify({ name: "필터A", condition: "유량 8 L/min, 수온 25 ℃", note: "", minutes: 60, liters: 500 })));
+  await page.reload();
+  await page.waitForFunction(() => window.flowrig && window.flowrig.state.live);
+  await go("test");
+  await page.locator(".pumpopts .seg button", { hasText: /^켬$/ }).tap();
+  await until("켤 수 있음", async () => (await state()).can_start);
+  await page.waitForTimeout(1500);
+  await page.shot("80_펌프_시험_준비");
+  await page.tapText("펌프 켜고 시작", "#page-test");
+  await page.waitForTimeout(700);
+  await page.shot("81_펌프_시험_시작_확인");
+  await page.tapText("펌프 켜고 시작", "#overlay");
+  await until("시험 시작", async () => (await api("GET", "/api/status")).test);
+  await page.waitForTimeout(40000);
+  await page.shot("82_펌프_시험_중");
+  await sim({ dry_run: true });
+  await until("시험 중 자동 정지", async () => { const p = await state(); return p.need_ack && p.state === "off"; });
+  await page.waitForTimeout(1200);
+  await page.shot("83_펌프_시험_중_멈춤");
+  await sim({ dry_run: false });
+  await page.tapText("확인", ".halted");
+  await page.tapText("시험 종료", "#page-test");
+  await page.tapText("시험 종료", "#overlay");
+  await until("시험 끝", async () => !(await api("GET", "/api/status")).test);
+  await page.waitForTimeout(1000);
+  await page.shot("84_펌프_시험_요약");
+
+  // 꺼지지 않음
+  await go("monitor");
+  await until("켤 수 있음", async () => (await state()).can_start);
+  await api("POST", "/api/pump/on");
+  await until("운전 중", async () => (await state()).activity === "running");
+  await sim({ ignore_commands: true });
+  await page.locator("#pump-stop").tap();
+  await until("꺼지지 않음", () => page.locator("#pump-alert").isVisible());
+  await page.waitForTimeout(800);
+  await page.shot("85_펌프_꺼지지_않음");
+  await sim({ ignore_commands: false });
+  await until("꺼짐", async () => (await state()).state === "off");
+  await page.context().close();
+}
+
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   writeConfig();
   const browser = await chromium.launch();
   let code = 0;
   try {
-    const only = process.env.ONLY ? process.env.ONLY.split(",") : ["normal", "faulty", "interrupted"];
+    const only = process.env.ONLY ? process.env.ONLY.split(",") : ["normal", "faulty", "interrupted", "pump"];
     if (only.includes("normal")) await normal(browser);
     if (only.includes("faulty")) await faulty(browser);
     if (only.includes("interrupted")) await interrupted(browser);
+    if (only.includes("pump")) await pump(browser);
     console.log("그림을 만들었습니다: " + out);
   } catch (e) {
     console.error("그림 만들기 실패: " + (e.stack || e));

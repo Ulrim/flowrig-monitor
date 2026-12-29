@@ -13,6 +13,11 @@
 #   /etc/udev/rules.d/90-flowrig-backlight.rules  화면 밝기 파일을 video 그룹이 쓸 수 있게
 #   /etc/chromium/policies/managed/flowrig.json   전체화면 브라우저에서 내려받기·번역 창이 뜨지 않게
 #   /etc/systemd/journald.conf.d/flowrig.conf    시스템 기록 크기 제한(200MB)
+# 펌프 통신 프로그램을 설치한 장치(/opt/flowrig-zigbee가 있을 때, install-pump.sh)에만:
+#   /etc/systemd/system/flowrig-zigbee.service            Zigbee2MQTT
+#   /etc/mosquitto/conf.d/flowrig.conf                    이 장치 안에서만 되는 중계(MQTT)
+#   /etc/systemd/system/mosquitto.service.d/flowrig.conf  중계가 멈추면 다시 켠다
+#   /etc/systemd/system.conf.d/flowrig-watchdog.conf      장치가 멎으면 15초 뒤 스스로 다시 켠다
 set -uo pipefail
 umask 022
 
@@ -42,6 +47,28 @@ if sed "s/@USER@/$RUN_USER/g" "$SRC/deploy/flowrig.service" | put "$UNITS/flowri
 for unit in flowrig-update.service flowrig-update-now.service flowrig-update.timer; do
     if put "$UNITS/$unit" < "$SRC/deploy/$unit"; then changed_units=1; fi
 done
+
+# --- 펌프를 설치한 장치에만 ----------------------------------------------------------
+if [ -e "$ROOT/opt/flowrig-zigbee/app" ] && [ -f "$SRC/deploy/flowrig-zigbee.service" ]; then
+    if put "$UNITS/flowrig-zigbee.service" < "$SRC/deploy/flowrig-zigbee.service"; then changed_units=1; fi
+    put "$ROOT/etc/mosquitto/conf.d/flowrig.conf" < "$SRC/deploy/zigbee/mosquitto.conf" || true
+    if put "$UNITS/mosquitto.service.d/flowrig.conf" <<'BROKER'
+# flowrig: 펌프 차단기 통신에 쓰므로 어떻게 멈추든 다시 켠다 (system-files.sh가 만든다)
+[Unit]
+StartLimitIntervalSec=0
+[Service]
+Restart=always
+RestartSec=2
+BROKER
+    then changed_units=1; fi
+    # 장치가 통째로 멎으면 펌프를 멈출 것이 없다. 다시 켜지면 flowrig가 맨 먼저 펌프 끄기를 보낸다.
+    # 라즈베리파이의 감시 장치는 15초가 한계다. 다음 부팅부터 적용된다
+    put "$ROOT/etc/systemd/system.conf.d/flowrig-watchdog.conf" <<'WATCHDOG' || true
+# flowrig: 장치가 멎으면 15초 뒤 스스로 다시 켠다 (system-files.sh가 만든다)
+[Manager]
+RuntimeWatchdogSec=15
+WATCHDOG
+fi
 
 # --- polkit: 서비스 사용자가 화면에서 하는 일 ----------------------------------------
 #   망 연결(설정 > 망 연결): 와이파이 찾기·연결. NetworkManager 전체가 아니라 필요한 동작만

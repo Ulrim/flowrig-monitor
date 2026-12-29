@@ -10,6 +10,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -34,6 +35,17 @@ FLOW_LOW_CUT_LPM = 0.05  # 설정에 low_cut이 없을 때: 이 미만의 유량
 # 적산은 주기 사이의 실제 시간으로 쌓는다. 수집이 이보다 오래 멈췄다 돌아오면 그 사이의
 # 유량은 알 수 없으므로 이 시간만큼만 쌓는다(없던 양을 한꺼번에 더하지 않는다)
 TOTAL_MAX_GAP_S = 5.0
+DELIVERY_MAX = 600  # 저장이 밀릴 때 들고 있는 주기 수(펌프를 연결했을 때만 쓴다)
+
+
+@dataclass(frozen=True)
+class PumpReading:
+    """그 주기의 펌프 상태. 펌프를 연결하지 않았으면 Sample.pump 자체가 None이다."""
+
+    on: bool | None  # 켜짐·꺼짐이 확인된 때만 True/False
+    power_w: float | None = None
+    current_a: float | None = None
+    voltage_v: float | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +67,7 @@ class Sample:
     # 주기를 시작한 때의 멈추지 않는 시계 값(초). 벽시계(ts)는 뛸 수 있으므로
     # 경과 시간·최근 몇 초 같은 계산에는 이 값을 쓴다
     mono: float | None = None
+    pump: PumpReading | None = None
 
 
 @dataclass
@@ -158,6 +171,12 @@ class Collector:
     clock: Callable[[], float] = time.monotonic
     stats: dict[str, ModuleStats] = field(init=False)
     timing: TimingStats = field(init=False, default_factory=TimingStats)
+    # 펌프 감시. 저장·화면보다 먼저, 수집 스레드에서 바로 불린다(짧게 끝나야 한다)
+    watcher: Callable[[Sample], None] | None = None
+    pump_reading: Callable[[], PumpReading | None] | None = None
+    # True를 돌려주면 저장·경보·화면 전달을 다른 스레드가 한다: 저장이 느려도 측정과 펌프 감시가
+    # 멈추지 않는다. 펌프를 연결하지 않았으면 예전처럼 수집 스레드에서 차례로 한다
+    detach: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
         self.stats = {key: ModuleStats() for key in CHANNEL_KEYS}  # 안 쓰는 채널은 0으로 남는다
@@ -170,6 +189,10 @@ class Collector:
         self._last_flow: float | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._queue: deque[Sample] = deque(maxlen=DELIVERY_MAX)
+        self._queue_cond = threading.Condition()
+        self._delivering = False
+        self._deliverer: threading.Thread | None = None
 
     # --- 구독 ---------------------------------------------------------------
 
@@ -282,9 +305,56 @@ class Collector:
             total_epoch=total_epoch,
             status=status_bits(readings, temps),
             mono=began,
+            pump=None if self.pump_reading is None else self.pump_reading(),
         )
 
     def _publish(self, sample: Sample) -> None:
+        if self.watcher is not None:
+            try:
+                self.watcher(sample)
+            except Exception:
+                log.exception("펌프 감시에 값을 넘기는 중 오류")
+        if not self.detach():
+            self.flush()  # 방금까지 따로 전달하고 있었으면 순서를 지킨다
+            self._deliver(sample)
+            return
+        with self._queue_cond:
+            if len(self._queue) == DELIVERY_MAX:
+                log.error("저장이 너무 밀려 가장 오래된 측정값을 버립니다")
+            self._queue.append(sample)
+            if self._deliverer is None or not self._deliverer.is_alive():
+                self._deliverer = threading.Thread(
+                    target=self._run_delivery, name="flowrig-delivery", daemon=True
+                )
+                self._deliverer.start()
+            self._queue_cond.notify_all()
+
+    def _run_delivery(self) -> None:
+        while True:
+            with self._queue_cond:
+                while not self._queue:
+                    if self._stop.is_set():
+                        return
+                    self._queue_cond.wait(0.5)
+                sample = self._queue.popleft()
+                self._delivering = True
+            try:
+                self._deliver(sample)
+            finally:
+                with self._queue_cond:
+                    self._delivering = False
+                    self._queue_cond.notify_all()
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        """이미 읽은 값의 저장·화면 전달이 끝나기를 기다린다."""
+        if threading.current_thread() is self._deliverer:
+            return True
+        with self._queue_cond:
+            return self._queue_cond.wait_for(
+                lambda: not self._queue and not self._delivering, timeout
+            )
+
+    def _deliver(self, sample: Sample) -> None:
         for callback in self._subscribers:
             try:
                 callback(sample)
@@ -345,6 +415,7 @@ class Collector:
         if self._thread is not None:
             self._thread.join(timeout=3)
             self._thread = None
+        self.flush()
 
     def failing_for_s(self, key: str) -> float | None:
         """모듈이 연속으로 실패한 시간. 정상이면 None."""

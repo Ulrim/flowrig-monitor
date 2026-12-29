@@ -4,7 +4,8 @@
 #
 #   tools/run_e2e.sh                정상 상태의 화면 흐름
 #   tools/run_e2e.sh --fault        센서 고장 스위치를 켠 상태의 화면 흐름(경보 쪽 확인)
-#   tools/run_e2e.sh --all          위 둘을 차례로
+#   tools/run_e2e.sh --pump         펌프 화면(차단기 연결부터 끄기, 자동 정지, 다른 기기까지)
+#   tools/run_e2e.sh --all          위 셋을 차례로
 #   tools/run_e2e.sh --shots [폴더] 사용설명서 그림(docs/img/*.png)을 다시 만든다
 #
 # 고를 수 있는 것(환경 변수)
@@ -26,9 +27,9 @@ fi
 case "${LANG:-}" in *UTF-8*|*utf8*) ;; *) export LANG=C.UTF-8 ;; esac
 
 case "$MODE" in
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    normal|--fault|--all|--shots) ;;
-    *) echo "모르는 인자입니다: $MODE  (--fault, --all, --shots)" >&2; exit 1 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    normal|--fault|--pump|--all|--shots) ;;
+    *) echo "모르는 인자입니다: $MODE  (--fault, --pump, --all, --shots)" >&2; exit 1 ;;
 esac
 
 if ! command -v node > /dev/null; then
@@ -46,7 +47,7 @@ free_port() {
 }
 
 if [ "$MODE" = "--shots" ]; then
-    # 그림 만들기는 스크립트가 모의 프로그램을 스스로 띄웠다 내린다(정상 → 경보 → 꺼졌다 켜짐)
+    # 그림 만들기는 스크립트가 모의 프로그램을 스스로 띄웠다 내린다(정상 → 경보 → 꺼졌다 켜짐 → 펌프)
     PYTHON="$PY" exec node "$REPO/tests/e2e/manual_shots.js" "${2:-$REPO/docs/img}" "$(free_port)"
 fi
 
@@ -61,6 +62,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+APP=(-m flowrig)
 run_flow() {   # run_flow <이름> [환경 변수=값 ...]: 새 설정·빈 자료 폴더로 띄우고 화면 흐름을 돌린다
     local name="$1" port dir shots=() code=0
     shift
@@ -68,9 +70,11 @@ run_flow() {   # run_flow <이름> [환경 변수=값 ...]: 새 설정·빈 자�
     dir="$WORK/$name"
     mkdir -p "$dir/data"
     sed -e "s|^data_dir:.*|data_dir: $dir/data|" -e "s/port: 8080/port: $port/" \
+        -e "s/lan_access: false/lan_access: ${LAN:-false}/" \
+        -e "s/min_off_s: 30 /min_off_s: ${MIN_OFF:-30} /" \
         "$REPO/config/config.example.yaml" > "$dir/config.yaml"
     echo "== 화면 흐름 점검 ($name): 모의 프로그램을 포트 $port 에 띄웁니다"
-    (cd "$REPO" && exec env "$@" "$PY" -m flowrig --config "$dir/config.yaml") > "$dir/sim.log" 2>&1 &
+    (cd "$REPO" && exec env "$@" "$PY" "${APP[@]}" --config "$dir/config.yaml") > "$dir/sim.log" 2>&1 &
     SIM_PID=$!
     local i
     for ((i = 0; i < 60; i++)); do
@@ -98,13 +102,20 @@ run_flow() {   # run_flow <이름> [환경 변수=값 ...]: 새 설정·빈 자�
     return "$code"
 }
 
+run_pump() {   # 펌프는 기다리는 시간을 줄인 프로그램으로 확인한다
+    local APP=("$REPO/tests/e2e/pump_sim.py")
+    LAN=true MIN_OFF=10 E2E_PUMP=1 run_flow pump   # 다른 기기에서 본 화면도 확인하므로 바깥 주소를 연다
+}
+
 case "$MODE" in
     normal) run_flow normal ;;
+    --pump) run_pump ;;
     --fault) run_flow fault FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 FLOWRIG_SIM_TEMP_NO_RESPONSE=TT2 ;;
     --all)
         run_flow normal
         run_flow fault FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 FLOWRIG_SIM_TEMP_NO_RESPONSE=TT2
+        run_pump
         ;;
-    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
-    *) echo "모르는 인자입니다: $MODE  (--fault, --all, --shots)" >&2; exit 1 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+    *) echo "모르는 인자입니다: $MODE  (--fault, --pump, --all, --shots)" >&2; exit 1 ;;
 esac

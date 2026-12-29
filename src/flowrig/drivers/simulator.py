@@ -48,6 +48,8 @@ class Simulator:
         self._clock = clock
         self._t0 = clock()
         self._rng = random.Random(seed)
+        # 펌프를 연결한 모의 모드에서 물이 도는 정도(0~1). None이면 늘 돈다고 본다
+        self.pump_level: Callable[[], float] | None = None
 
     def elapsed(self) -> float:
         return self._clock() - self._t0
@@ -60,6 +62,8 @@ class Simulator:
         t = self.elapsed()
         sim = self._cfg.sim
         p_in = P_IN_HIGH_BAR if sim.p_in_high else P_IN_BAR
+        if self.pump_level is not None and key != "CT1":
+            return self._pumped(key, p_in, max(0.0, self.pump_level()))
         if key == "PT1":
             return p_in + self._noise(0.005)
         if key == "PT2":
@@ -72,6 +76,17 @@ class Simulator:
                 return FLOW_LOW_LPM + self._noise(0.01)
             return FLOW_LPM + self._noise(0.05)
         return COND_US + self._noise(1.0)
+
+    def _pumped(self, key: str, p_in: float, level: float) -> float:
+        """펌프에 따라 물이 돌거나 멈춘 상태의 값. 압력은 유량의 제곱에 가깝게 따라온다."""
+        push = level * level
+        if key == "FT1":
+            flow = FLOW_LOW_LPM if self._cfg.sim.flow_low else FLOW_LPM
+            return flow * level + self._noise(0.05) * min(1.0, 5 * level)
+        dp = min(DP_START_BAR + DP_RISE_BAR_PER_S * self.elapsed(), DP_MAX_BAR)
+        if self._cfg.sim.dp_high:
+            dp = DP_HIGH_BAR
+        return (p_in if key == "PT1" else p_in - dp) * push + self._noise(0.003)
 
     def current_ma(self, key: str) -> float:
         """센서가 내보내는 전류(mA)."""
@@ -117,6 +132,9 @@ class SimAnalogInput(AnalogInputDriver):
 
     def read_raw(self, unit_id: int) -> int:
         return self._sim.read_raw(unit_id)
+
+    def follow_pump(self, level: Callable[[], float] | None) -> None:
+        self._sim.pump_level = level
 
 
 class SimTemperature(TemperatureDriver):

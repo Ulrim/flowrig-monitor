@@ -174,6 +174,20 @@ class Recorder:
                 "지난 시험을 내보낸 뒤 지워 공간을 마련하세요."
             )
 
+    def check_start(self, name: str) -> None:
+        """시험을 시작할 수 없는 까닭이 있으면 StorageError(펌프를 켜기 전에 미리 본다)."""
+        self._check_can_record()
+        if not (name or "").strip():
+            raise StorageError("시편명을 입력해야 합니다")
+        current = self.storage.open_test()
+        if current is not None:
+            state = "진행 중입니다" if current.id == self._test_id else "중단된 채 남아 있습니다"
+            raise StorageError(f"시험 {current.id}번({current.name})이 {state}")
+
+    def owns(self, sample: Sample) -> bool:
+        """이 측정값이 지금 시험의 것인가(시험을 시작하기 전에 읽은 값이 아닌가)."""
+        return self._test_id is not None and sample.total_epoch >= self._from_epoch
+
     def start_test(self, name: str, condition: str | None = None, note: str | None = None) -> Test:
         """시험을 시작한다. 적산 유량은 0부터."""
         self._check_can_record()
@@ -185,9 +199,11 @@ class Recorder:
             self._test_id = test.id
         return test
 
-    def stop_test(self, test_id: int, aborted: bool = False) -> Test:
-        """진행 중이거나 중단된 시험을 끝내고 요약을 계산한다."""
-        extra: dict[str, Any] = {}
+    def stop_test(
+        self, test_id: int, aborted: bool = False, extra: dict[str, Any] | None = None
+    ) -> Test:
+        """진행 중이거나 중단된 시험을 끝내고 요약을 계산한다. extra는 요약에 함께 적을 항목."""
+        extra = dict(extra or {})
         with self._lock:
             was_current = self._test_id == test_id
             if was_current:

@@ -20,7 +20,9 @@
       <span id="sim-badge" class="pill pill-sim" hidden>모의</span>
       <button id="test-pill" class="pill pill-test" hidden></button>
       <button id="status-pill" class="pill status muted"><i class="dot"></i><span id="status-text">연결하는 중</span></button>
+      <span id="pump-pill" class="pill status pump" hidden></span>
       <button id="clock">--:--:--</button>
+      <button id="pump-stop" hidden><b></b><span></span></button>
     </div>
   </header>
   <button id="band" hidden><span id="band-text"></span><span id="band-go"></span></button>
@@ -38,6 +40,7 @@
       <div class="sub" id="down-detail"></div>
     </div>
   </div>
+  <div id="pump-alert" hidden></div>
   <div id="toast" hidden></div>
 </div>
 <div id="portrait"><div id="portrait-body"></div></div>
@@ -47,6 +50,7 @@
 <script src="js/keyboard.js"></script>
 <script src="js/core.js"></script>
 <script src="js/chart.js"></script>
+<script src="js/pump.js"></script>
 <script src="js/monitor.js"></script>
 <script src="js/test.js"></script>
 <script src="js/history.js"></script>
@@ -54,6 +58,7 @@
 <script src="js/settings.js"></script>
 <script src="js/settings_system.js"></script>
 <script src="js/settings_install.js"></script>
+<script src="js/settings_pump.js"></script>
 <script src="js/setup.js"></script>
 <script src="js/app.js"></script>
 </body>

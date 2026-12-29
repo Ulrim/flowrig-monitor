@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -31,6 +32,7 @@ class Condition:
     value: float | None = None
     threshold: float | None = None
     hold_s: float = 0.0  # 이 시간 동안 계속되어야 경보로 본다
+    live: str | None = None  # 떠 있는 동안 화면에 보일 글(기록에는 message가 남는다)
 
 
 @dataclass
@@ -66,11 +68,13 @@ def build_conditions(
     comm_failing_s: dict[str, float | None],
     temp_silent_s: dict[str, float],
     storage: dict[str, Any] | None = None,
+    flow_low_muted: bool = False,
 ) -> list[Condition]:
     """이번 주기의 모든 경보 조건.
 
     storage는 저장 상태(Recorder.status() 또는 Storage.health()). 주면 저장 실패·저장 파일
     손상·저장 공간 부족 경보를 함께 판정한다. 이 경보들은 센서 채널과 무관하다.
+    flow_low_muted는 펌프를 막 켰거나 펌프가 자동으로 멈춰 있어 물이 없는 것이 당연한 때다.
     """
     a = config.alarms
     name = {k: config.channels[k].name for k in config.channel_keys}
@@ -92,7 +96,7 @@ def build_conditions(
     out.append(
         Condition(
             "FLOW_LOW",
-            test_running and flow is not None and flow < a.flow_low_lpm,
+            test_running and not flow_low_muted and flow is not None and flow < a.flow_low_lpm,
             "시험 중 유량이 낮습니다",
             flow,
             a.flow_low_lpm,
@@ -189,11 +193,19 @@ def build_conditions(
 
 
 class AlarmEngine:
-    def __init__(self, storage: Storage, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        storage: Storage,
+        clock: Callable[[], float] = time.monotonic,
+        close_open: bool = True,
+    ) -> None:
+        """close_open: 지난 실행에서 남은 경보를 닫는다(프로그램에서 한 번만 하면 된다)."""
         self._storage = storage
         self._clock = clock
         self._states: dict[str, _State] = {}
-        closed = storage.close_open_alarms()
+        # 아직 저장하지 않은 발생·해제. 화면에는 저장보다 먼저 보인다
+        self._writes: deque[tuple[str | None, ActiveAlarm, int | None]] = deque()
+        closed = storage.close_open_alarms() if close_open else 0
         if closed:
             log.info("지난 실행에서 남은 경보 %d건을 닫았습니다", closed)
 
@@ -202,7 +214,16 @@ class AlarmEngine:
         return [s.alarm for s in list(self._states.values()) if s.alarm is not None]
 
     def update(self, conditions: list[Condition], test_id: int | None) -> list[ActiveAlarm]:
-        """조건을 반영하고 현재 활성 경보 목록을 돌려준다."""
+        """조건을 반영해 저장까지 하고, 현재 활성 경보 목록을 돌려준다."""
+        active = self.apply(conditions, test_id)
+        self.flush()
+        return active
+
+    def apply(self, conditions: list[Condition], test_id: int | None) -> list[ActiveAlarm]:
+        """조건을 메모리에만 반영한다(저장 파일이 막혀 있어도 기다리지 않는다).
+
+        저장은 flush()가 한다. 둘을 다른 스레드에서 불러도 된다(각각 한 스레드에서만).
+        """
         now = self._clock()
         for c in conditions:
             st = self._states.setdefault(c.code, _State())
@@ -210,6 +231,8 @@ class AlarmEngine:
                 st.normal_since = None
                 if st.alarm is not None:
                     st.alarm.value = c.value  # 화면에는 최신 값을 보여 준다
+                    if c.live is not None:
+                        st.alarm.message = c.live
                     continue
                 if st.pending_since is None:
                     st.pending_since = now
@@ -233,18 +256,25 @@ class AlarmEngine:
         return self.active()
 
     def _raise(self, c: Condition, test_id: int | None) -> ActiveAlarm:
-        alarm_id = None
-        try:
-            alarm_id = self._storage.raise_alarm(c.code, c.message, c.value, c.threshold, test_id)
-        except Exception:
-            log.exception("경보 기록 실패: %s", c.code)
         log.warning("경보 발생 %s: %s (값 %s, 기준 %s)", c.code, c.message, c.value, c.threshold)
-        return ActiveAlarm(alarm_id, c.code, c.message, c.value, c.threshold, now_iso())
+        alarm = ActiveAlarm(None, c.code, c.live or c.message, c.value, c.threshold, now_iso())
+        self._writes.append((c.message, alarm, test_id))
+        return alarm
 
     def _clear(self, alarm: ActiveAlarm) -> None:
-        if alarm.id is not None:
-            try:
-                self._storage.clear_alarm(alarm.id)
-            except Exception:
-                log.exception("경보 해제 기록 실패: %s", alarm.code)
+        self._writes.append((None, alarm, None))
         log.info("경보 해제 %s", alarm.code)
+
+    def flush(self) -> None:
+        """미뤄 둔 발생·해제를 차례대로 저장한다."""
+        while self._writes:
+            message, alarm, test_id = self._writes.popleft()
+            try:
+                if message is not None:
+                    alarm.id = self._storage.raise_alarm(
+                        alarm.code, message, alarm.value, alarm.threshold, test_id
+                    )
+                elif alarm.id is not None:
+                    self._storage.clear_alarm(alarm.id)
+            except Exception:
+                log.exception("경보 기록 실패: %s", alarm.code)

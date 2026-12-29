@@ -1,5 +1,5 @@
 #!/bin/bash
-# install.sh와 update.sh가 함께 쓰는 함수. 직접 실행하지 않는다(source로 읽는다).
+# install.sh, install-pump.sh, update.sh가 함께 쓰는 함수. 직접 실행하지 않는다(source로 읽는다).
 #
 # 설치 구조
 #   /opt/flowrig-releases/<판 폴더>/   판마다 따로 둔 프로그램 + 파이썬 환경(.venv) + VERSION
@@ -115,7 +115,7 @@ install_deps() {   # install_deps <새 판 폴더> <지금 판 폴더 또는 빈
     "$new/.venv/bin/python" -m compileall -q "$new/src" > /dev/null 2>&1 || true
     # 환경이 실제로 쓸 수 있는지 확인한 뒤에만 완성으로 표시한다
     (cd / && "$new/.venv/bin/python" -c \
-        'import fastapi, pydantic, pymodbus, serial, uvicorn, websockets, yaml, flowrig.main') || return 1
+        'import fastapi, paho.mqtt.client, pydantic, pymodbus, serial, uvicorn, websockets, yaml, flowrig.main') || return 1
     echo "$fp" > "$new/.venv/.flowrig-deps"
 }
 
@@ -217,4 +217,75 @@ set_ini() {   # set_ini <파일> <구역> <키> <값>: ini 파일의 값을 바�
         END { emit(); if (!seen) { print sec; print key "=" val } }' "$file" > "$tmp" \
         && cat "$tmp" > "$file"
     rm -f "$tmp"
+}
+
+# --- 진행 기록: 끝에 한눈에 보여 준다 (install.sh, install-pump.sh) ----------------------
+DONE=()        # 끝난 단계
+WARNINGS=()    # 확인이 필요한 것
+STEP=""
+step() {   # step <이름>: 앞 단계를 끝난 것으로 적고 새 단계를 시작한다
+    [ -z "$STEP" ] || DONE+=("$STEP")
+    STEP="$1"
+    echo
+    echo "== $1"
+}
+warn() { WARNINGS+=("$1"); echo "   ※ $1"; }
+summary() {   # summary [종료 값]
+    local code="${1:-$?}" line
+    trap - EXIT
+    if [ "$code" = 0 ] && [ -n "$STEP" ]; then DONE+=("$STEP"); STEP=""; fi
+    echo
+    echo "================ 설치 결과 ================"
+    for line in "${DONE[@]+"${DONE[@]}"}"; do echo " ✔ $line"; done
+    if [ "$code" != 0 ]; then
+        echo " ✘ ${STEP:-준비} — 여기서 멈췄습니다. 위의 오류를 확인하세요."
+        if [ "${SWITCHED:-0}" != 1 ]; then echo "   쓰던 판과 설정은 그대로입니다. 문제를 고친 뒤 같은 명령을 다시 실행하면 됩니다."; fi
+    fi
+    for line in "${CHECKS[@]+"${CHECKS[@]}"}"; do echo "$line"; done
+    if [ "${#WARNINGS[@]}" -gt 0 ]; then
+        echo
+        echo "확인이 필요한 항목 ${#WARNINGS[@]}개:"
+        for line in "${WARNINGS[@]}"; do echo " ※ $line"; done
+    fi
+    echo "==========================================="
+    if [ "$code" = 0 ]; then
+        echo "${RESULT_LINE:-설치를 마쳤습니다.}"
+        for line in "${FOOTER[@]+"${FOOTER[@]}"}"; do echo "$line"; done
+    fi
+    exit "$code"
+}
+CHECKS=(); FOOTER=(); RESULT_LINE=""; SWITCHED=0
+check() {   # check <ok|no|info> <글>
+    case "$1" in
+        ok) CHECKS+=(" ✔ $2") ;;
+        no) CHECKS+=(" ✘ $2"); WARNINGS+=("$2") ;;
+        *) CHECKS+=(" · $2") ;;
+    esac
+}
+
+# --- 지금 멈추면 안 되는 일 -------------------------------------------------------
+busy_kind() {   # 표준 입력의 /api/status를 읽어 test(시험 중), pump(펌프가 꺼진 것이 확인되지 않음) 또는 빈 줄을 낸다
+    # 읽을 것이 없으면(프로그램이 응답하지 않으면) 빈 줄. pump 항목이 없는 장치·옛 판은 시험만 본다
+    "${1:-python3}" -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+if d.get("test") or d.get("interrupted"):
+    print("test")
+elif (d.get("pump") or {}).get("blocks_update"):
+    print("pump")' 2>/dev/null
+}
+
+# --- 펌프 차단기 통신 프로그램 (install-pump.sh로 따로 설치한다) -----------------------
+#   /opt/flowrig-zigbee/node -> node-<판>       Node.js (시스템의 node와 따로 둔다)
+#   /opt/flowrig-zigbee/app  -> app-<목록 지문>  Zigbee2MQTT와 딸린 꾸러미
+pump_home() { echo "${FLOWRIG_SYSROOT:-}/opt/flowrig-zigbee"; }
+pump_installed() { [ -e "$(pump_home)/app" ]; }
+pump_app_name() {   # pump_app_name <판 폴더>: 그 판이 쓰려는 통신 프로그램 폴더 이름
+    echo "app-$(sha256sum "$1/deploy/zigbee/package-lock.json" | cut -c1-12)"
+}
+pump_current() {   # pump_current <판 폴더>: 설치된 통신 프로그램이 그 판의 고정 목록과 같은가
+    [ "$(readlink "$(pump_home)/app" 2>/dev/null)" = "$(pump_app_name "$1" 2>/dev/null)" ]
 }

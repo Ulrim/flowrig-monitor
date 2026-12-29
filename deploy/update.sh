@@ -10,7 +10,7 @@
 #
 # 새 판은 옆 폴더(/opt/flowrig-releases/…)에 파이썬 환경까지 다 만든 뒤 /opt/flowrig 링크를
 # 한 번에 바꾼다. 그래서 받는 중·설치 중에 전원이 나가도 쓰던 판은 그대로다.
-# 시험 중에는 갱신하지 않는다. 바꾼 뒤 프로그램이 응답하지 않으면 이전 판으로 되돌리고,
+# 시험 중이거나 펌프가 꺼진 것이 확인되지 않으면 갱신하지 않는다. 바꾼 뒤 프로그램이 응답하지 않으면 이전 판으로 되돌리고,
 # 그 판은 기억해 두었다가 자동으로는 다시 시도하지 않는다.
 # 설정(/etc/flowrig)과 데이터(/var/lib/flowrig)는 건드리지 않는다.
 set -uo pipefail
@@ -45,9 +45,9 @@ auto_enabled() {   # 설정의 update.auto (없으면 켜짐)
     [ "$("$PY" -c 'import sys, yaml; print((yaml.safe_load(open(sys.argv[1])).get("update") or {}).get("auto", True))' \
         "$ETC/config.yaml" 2>/dev/null)" != "False" ]
 }
-test_running() {   # 진행 중이거나 중단된 채 남은 시험이 있는가. 프로그램이 응답하지 않으면 없다고 본다
-    curl -fs -m 5 "$(server_url)/api/status" 2>/dev/null \
-        | "$PY" -c 'import json, sys; d = json.load(sys.stdin); sys.exit(0 if d.get("test") or d.get("interrupted") else 1)' 2>/dev/null
+test_running() {   # 시험 중(중단된 채 남은 시험 포함)이거나 펌프가 켜져 있는가. 프로그램이 응답하지 않으면 없다고 본다
+    BUSY=$(curl -fs -m 5 "$(server_url)/api/status" 2>/dev/null | busy_kind "$PY")
+    [ -n "$BUSY" ]
 }
 restart_service() { systemctl restart flowrig.service; }
 health_ok() {   # health_ok <새 판 커밋>: 새 판의 프로그램이 응답하는가 (꺼지는 중인 옛 프로그램의 응답에 속지 않는다)
@@ -66,6 +66,10 @@ apply_system_files() {   # apply_system_files <판 폴더>: 그 판의 서비스
     user=$(sed -n 's/^User=//p' "${FLOWRIG_SYSROOT:-}/etc/systemd/system/flowrig.service" 2>/dev/null | head -n 1)
     [ -n "$user" ] || return 0
     "$1/deploy/system-files.sh" "$1" "$user"
+}
+BUSY=""   # test_running이 채운다: test | pump
+wait_text() {   # 무엇이 끝나야 하는가 (안내글의 앞부분)
+    if [ "$BUSY" = pump ]; then echo "펌프를 끈 뒤에"; else echo "시험이 끝난 뒤에"; fi
 }
 # install_deps, own_root 등은 lib.sh에 있다
 # shellcheck disable=SC1090
@@ -201,7 +205,7 @@ repair_interrupted() {
             # 링크는 새 판으로 바뀌었는데 응답 확인을 마치지 못했다
             NEW="$new"; PREVIOUS="${prev:-}"; TARGET_REV="${rev:-}"; TARGET_TAG="${tag:-}"; SWITCHED=1
             if test_running; then
-                report available "갱신을 마무리하지 못했습니다. 시험이 끝난 뒤에 마무리합니다." "$TARGET_TAG"
+                report available "갱신을 마무리하지 못했습니다. $(wait_text) 마무리합니다." "$TARGET_TAG"
                 return 1
             fi
             apply_system_files "$NEW" || true
@@ -240,7 +244,7 @@ do_rollback() {   # 관리자용: 바로 앞 판으로
         return 0
     fi
     if test_running; then
-        report failed "시험 중에는 되돌리지 않습니다. 시험이 끝난 뒤에 다시 하세요."
+        report failed "지금은 되돌리지 않습니다. $(wait_text) 다시 하세요."
         return 0
     fi
     TARGET_REV=$(current_version); TARGET_TAG=$(current_tag)
@@ -304,7 +308,7 @@ main() {
         fi
     fi
     if test_running; then
-        report available "새 판($tag)이 있습니다. 시험이 끝난 뒤에 설치합니다." "$tag"
+        report available "새 판($tag)이 있습니다. $(wait_text) 설치합니다." "$tag"
         return 0
     fi
 
@@ -346,10 +350,10 @@ main() {
     fi
     write_version "$NEW" "$remote" "$tag" || { discard_staging; report failed "새 판을 준비하지 못했습니다. 저장 공간을 확인하세요." "$tag"; return 0; }
     sync
-    # 만드는 사이에 시험이 시작됐으면 미룬다
+    # 만드는 사이에 시험이 시작됐거나 펌프를 켰으면 미룬다
     if test_running; then
         discard_staging
-        report available "새 판($tag)이 있습니다. 시험이 끝난 뒤에 설치합니다." "$tag"
+        report available "새 판($tag)이 있습니다. $(wait_text) 설치합니다." "$tag"
         return 0
     fi
 

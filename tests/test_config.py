@@ -176,11 +176,19 @@ def test_install_level_changes_are_detected():
     data["cloud"]["viewer_url"] = "https://viewer.example/"
     data["security"]["pin_hash"] = "x"
     data["sim"]["flow_low"] = True
+    data["pump"] = {
+        "enabled": True,
+        "ieee_address": "0x00124b0000000001",
+        "mqtt": {"port": 2883},
+        "sim": {"dry_run": True},
+        "stop_pressure_bar": 3.0,  # 작업자가 바꾸는 항목
+    }
     new = parse_config(data)
     assert install_level_changes(old, new) == list(INSTALL_LEVEL_KEYS)
     merged = keep_install_level(old, new)
     assert install_level_changes(old, merged) == []
     assert merged.alarms.temp_high_c == 50 and merged.server.lan_access is True
+    assert merged.pump.stop_pressure_bar == 3.0 and merged.pump.enabled is False
 
 
 def test_calibration_changes_lists_what_moved():

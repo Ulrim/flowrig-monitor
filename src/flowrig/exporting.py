@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from flowrig import __version__
-from flowrig.config import Config, ConfigError, keep_install_level, parse_config
+from flowrig.config import Config, ConfigError, config_file_data, keep_install_level, parse_config
 from flowrig.convert import from_bar
 from flowrig.storage import ABORTED, DONE, INTERRUPTED, RUNNING, Test, csv_filename, now_iso
 
@@ -93,10 +93,39 @@ def _num(value: float | None, digits: int) -> str:
     return "" if value is None else f"{value:.{digits}f}"
 
 
+# 시험 중 펌프가 이보다 오래 꺼져 있었으면 평균이 운전 중의 값이 아니라고 알린다.
+# 끝날 때 꺼짐을 확인하는 몇 초는 치지 않는다 (화면은 pump.js의 OFF_NOTE_S)
+OFF_NOTE_S = 10.0
+
+
 def summary_filename(test: Test) -> str:
     name = csv_filename(test)
     stem = name[:-4] if name.lower().endswith(".csv") else name
     return f"{stem}{SUMMARY_SUFFIX}.csv"
+
+
+def _pump_rows(pump: dict[str, Any] | None) -> list[list[Any]]:
+    """펌프와 함께 한 시험에만 있는 줄들."""
+    if not pump:
+        return []
+    rows: list[list[Any]] = [
+        ["펌프가 켜져 있던 시간(시:분:초)", format_duration(pump.get("run_s"))],
+        ["펌프가 쓴 전력량(Wh, 어림값)", _num(pump.get("energy_wh"), 1)],
+        ["펌프 자동 정지 횟수", pump.get("stops", 0)],
+    ]
+    if pump.get("target_duration_s") is not None:
+        rows.append(["목표 시간(시:분:초)", format_duration(pump["target_duration_s"])])
+    if pump.get("target_volume_l") is not None:
+        rows.append(["목표 유량(L)", _num(pump["target_volume_l"], 1)])
+    if pump.get("end_text"):
+        rows.append(["마친 까닭", pump["end_text"]])
+    off_s = pump.get("off_s") or 0.0
+    if pump.get("run_s") and off_s >= OFF_NOTE_S:
+        rows.append(["시험 중 펌프가 꺼져 있던 시간(시:분:초)", format_duration(off_s)])
+        rows.append(["참고", "평균에는 펌프가 멈춰 있던 시간도 들어 있습니다"])
+    if pump.get("stop_unconfirmed"):
+        rows.append(["주의", "펌프 정지 확인 안 됨"])
+    return rows
 
 
 def summary_rows(rt: Runtime, test_id: int) -> list[list[Any]]:
@@ -119,6 +148,7 @@ def summary_rows(rt: Runtime, test_id: int) -> list[list[Any]]:
         ["상태", STATUS_TEXT.get(test.status, test.status)],
         ["측정 수", "" if summary.get("samples") is None else summary["samples"]],
     ]
+    rows += _pump_rows(summary.get("pump"))
     if summary.get("lost_samples"):
         rows.append(["저장하지 못한 측정 수", summary["lost_samples"]])
     rows += [[], ["요약"], ["항목", "단위", "평균", "최소", "최대"]]
@@ -519,7 +549,7 @@ class Exporter:
             folder.mkdir(parents=True, exist_ok=True)
             job.update(message="설정을 복사하는 중")
             text = yaml.safe_dump(
-                rt.file_config.model_dump(mode="json", by_alias=True),
+                config_file_data(rt.file_config),
                 allow_unicode=True,
                 sort_keys=False,
             )

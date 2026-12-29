@@ -1,0 +1,10 @@
+{
+  "name": "flowrig-zigbee",
+  "version": "1.0.0",
+  "private": true,
+  "description": "flowrig 펌프 차단기 통신(Zigbee2MQTT) 고정 설치 목록",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "zigbee2mqtt": "2.14.4"
+  }
+}

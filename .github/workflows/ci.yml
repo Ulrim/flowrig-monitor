@@ -58,6 +58,13 @@ jobs:
           dir="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -n "$dir" ]; then echo "$dir" >> "$GITHUB_PATH"; fi
       - run: pip install -c deploy/constraints.txt -e ".[dev]"
+      - name: mosquitto (tests/test_pump_mqtt.py, 없으면 건너뛰므로 꼭 설치한다)
+        # 꾸러미가 스스로 켜는 1883 서비스는 끈다. 시험은 제 포트에 따로 띄운다
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mosquitto
+          sudo systemctl disable --now mosquitto || true
+          command -v mosquitto
       - name: 빠른 시험
         run: pytest -q -W error
       - name: 주기 오차 시험 (60초)
@@ -83,7 +90,7 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-      - name: 화면 흐름 점검 (정상 상태와 센서 고장 상태)
+      - name: 화면 흐름 점검 (정상 상태, 센서 고장 상태, 펌프)
         env:
           LANG: C.UTF-8
           FLOWRIG_E2E_SHOTS: ${{ runner.temp }}/e2e-shots

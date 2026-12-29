@@ -1,0 +1,42 @@
+# 펌프 차단기 통신(Zigbee2MQTT)의 처음 설정. start.py가 /var/lib/flowrig-zigbee/에 처음 한 번만 복사한다.
+# 그 뒤에는 Zigbee2MQTT가 그 파일에 통신망 암호와 연결한 차단기를 적으므로 다시 덮어쓰지 않는다.
+# 안전에 관계된 항목(cache_state, optimistic, frontend 등)은 start.py가 켤 때마다 다시 맞춘다.
+version: 5
+homeassistant:
+  enabled: false
+# 웹 화면은 쓰지 않는다(다른 기기에서 펌프를 켜고 끌 길이 생기기 때문)
+frontend:
+  enabled: false
+# 차단기와 연락되는지는 flowrig가 10초마다 직접 물어본다(이 기능은 10분 단위라 너무 느리다)
+availability:
+  enabled: false
+mqtt:
+  base_topic: zigbee2mqtt
+  server: mqtt://127.0.0.1:1883
+# 동글의 자리와 종류는 켤 때마다 start.py가 찾아 넣는다
+serial: {}
+ota:
+  disable_automatic_update_check: true
+# 차단기가 실제로 알려 온 상태만 내보낸다(보낸 명령을 '됐다'고 미리 말하지 않는다)
+device_options:
+  optimistic: false
+  retain: false
+advanced:
+  log_level: info
+  # 기록은 journal로만 보낸다(SD 카드에 따로 파일을 만들지 않는다)
+  log_output:
+    - console
+  # 10초마다 오가는 상태 메시지까지 적지 않는다(오류와 연결 기록은 남는다)
+  log_namespaced_levels:
+    z2m:mqtt: warning
+  output: json
+  last_seen: disable
+  # 예전 상태를 기억했다가 다시 내보내지 않는다(켜짐/꺼짐을 잘못 믿게 된다)
+  cache_state: false
+  cache_state_persistent: false
+  cache_state_send_on_startup: false
+  enable_external_js: false
+  # 처음 켤 때 이 장치만의 값으로 만들어진다
+  network_key: GENERATE
+  pan_id: GENERATE
+  ext_pan_id: GENERATE

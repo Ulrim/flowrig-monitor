@@ -10,7 +10,7 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import Body, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
@@ -29,6 +29,7 @@ from flowrig.config import (
     describe_error,
     install_level_changes,
     parse_config,
+    pump_guard_changes,
 )
 from flowrig.exporting import (
     ExportError,
@@ -40,6 +41,7 @@ from flowrig.exporting import (
 from flowrig.lock import HEADER as UNLOCK_HEADER
 from flowrig.lock import LockError, check_pin_format, hash_pin
 from flowrig.network import NetworkError, lan_addresses
+from flowrig.pump.controller import PumpError
 from flowrig.runtime import RequestError, Runtime, test_dict
 from flowrig.security import SecurityMiddleware
 from flowrig.storage import NotFoundError, StorageError, csv_filename, to_iso
@@ -69,6 +71,7 @@ _STATUS_BY_CODE = {
     "too_many": 429,
     "denied": 500,
     "io": 500,
+    "bad_dongle": 400,
 }
 
 
@@ -89,6 +92,18 @@ class TestCreate(BaseModel):
         None,
         description="false: 알릴 것(센서 이상 등)이 있으면 시작하지 않고 409로 목록을 돌려준다. "
         "true: 알고 시작한다. 비우면 그대로 시작한다",
+    )
+    pump: bool = Field(
+        False, description="펌프도 함께 켠다. 켜진 것이 확인된 뒤에 시험이 시작된다 (본체 화면만)"
+    )
+    target_duration_s: float | None = Field(
+        None,
+        ge=1,
+        le=30 * 24 * 3600,
+        description="펌프가 켜져 있던 시간이 이만큼 되면 끄고 마친다",
+    )
+    target_volume_l: float | None = Field(
+        None, gt=0, le=1_000_000, description="물이 이만큼(L) 흐르면 끄고 마친다"
     )
 
 
@@ -136,6 +151,34 @@ class Confirm(BaseModel):
     confirm: bool = Field(False, description="시험 중이어도 진행한다")
 
 
+class PumpAnswer(BaseModel):
+    yes: bool = Field(description="'펌프가 돌았나요?' '멈췄나요?'에 대한 답")
+
+
+class PumpUnpair(BaseModel):
+    by_hand: bool = Field(False, description="차단기 손잡이를 직접 내렸다(꺼짐 확인 없이 끊는다)")
+
+
+class DongleChoice(BaseModel):
+    port: str = Field(max_length=200, description="setup.dongle.candidates의 port")
+    adapter: str = Field(max_length=10, description="zstack | ember")
+
+
+class SimPump(BaseModel):
+    """모의 모드의 차단기 고장 흉내. 준 것만 바꾼다."""
+
+    model_config = {"extra": "forbid"}
+    unreachable: bool | None = None
+    ignore_commands: bool | None = None
+    keeps_running: bool | None = None
+    dry_run: bool | None = None
+    standby: bool | None = None
+    delay_s: float | None = Field(None, ge=0, le=30)
+    firmware: Literal["none", "standard", "tuya"] | None = None
+    toggle: bool | None = Field(None, description="차단기 손잡이를 이 상태로 움직인다")
+    power_cut: bool | None = Field(None, description="true: 차단기 전기가 1초 나갔다 들어온다")
+
+
 class TimeSet(BaseModel):
     time: str = Field(max_length=40, description="장치 시간대의 날짜와 시각: 2026-12-25 14:30:00")
     confirm: bool = Field(False, description="지금 시각과 1년 넘게 달라도 진행한다")
@@ -154,6 +197,7 @@ class BackupRequest(BaseModel):
 
 class RestoreRequest(BaseModel):
     name: str = Field(max_length=40, description="백업 이름 (backup_20261225_143000)")
+    confirm: bool = Field(False, description="펌프 꺼짐을 확인하지 못했어도 진행한다")
 
 
 class SetupState(BaseModel):
@@ -260,6 +304,10 @@ def create_app(
     async def _cannot(request: Request, exc: RequestError):
         return _error(_STATUS_BY_CODE.get(exc.code, 409), str(exc), exc.code, **exc.extra)
 
+    @app.exception_handler(PumpError)
+    async def _pump_error(request: Request, exc: PumpError):
+        return _error(_STATUS_BY_CODE.get(exc.code, 409), str(exc), exc.code, **exc.extra)
+
     @app.exception_handler(ExportError)
     async def _export_error(request: Request, exc: ExportError):
         return _error(_STATUS_BY_CODE.get(exc.code, 409), str(exc), exc.code)
@@ -296,6 +344,32 @@ def create_app(
             raise ApiError(
                 409, f"시험 중에는 {what} 수 없습니다. 시험을 종료한 뒤 하세요.", "test_running"
             )
+
+    def _pump_active() -> bool:
+        """펌프가 연결되어 있고 꺼짐이 확인되지 않았는가."""
+        return rt.pump.enabled and rt.pump.is_open and not rt.pump.confirmed_off
+
+    def _local_while_pump(request: Request, what: str) -> None:
+        """펌프를 멈추게 하는 일은 펌프가 켜져 있는 동안 본체 화면에서만 할 수 있다."""
+        if _pump_active():
+            _local_only(request, f"펌프가 켜져 있는 동안 {what}")
+
+    def _local_with_pump(request: Request) -> None:
+        """펌프를 연결한 장치의 센서·정지 기준은 본체 화면에서만 바꾼다.
+
+        자동 정지는 이 값들을 믿고 판단한다. 펌프가 꺼져 있을 때 바꿔 두어도 다음에 켤 때
+        위험하므로 켜짐과 상관없이 막는다.
+        """
+        if not _is_local(request):
+            raise ApiError(
+                403,
+                "펌프를 연결한 장치의 센서·경보·펌프 설정은 장치 본체의 화면에서만 "
+                "바꿀 수 있습니다.",
+                "local_only",
+            )
+
+    def _received_at(request: Request) -> float | None:
+        return request.scope.get("flowrig_received_at")
 
     def _with_advice(alarm: dict[str, Any]) -> dict[str, Any]:
         return {**alarm, "advice": alarm_advice(alarm["code"], rt.config)}
@@ -350,6 +424,7 @@ def create_app(
             start=to_iso(start) if start else None,
             end=to_iso(end) if end else None,
             step=step,
+            pump=rt.pump.enabled,
         )
         data["clamped"] = clamped
         return data
@@ -384,13 +459,34 @@ def create_app(
             blockers.append({"code": "storage", "message": "측정값을 저장하지 못하고 있습니다"})
         elif health["low_space"]:
             blockers.append({"code": "disk_low", "message": "저장 공간이 부족합니다"})
-        return {"can_start": not blockers, "blockers": blockers, "warnings": rt.start_warnings()}
+        out = {"can_start": not blockers, "blockers": blockers, "warnings": rt.start_warnings()}
+        if rt.pump.enabled:
+            # 펌프도 함께 켤 때만 걸리는 것들. 펌프 없이는 그대로 시작할 수 있다
+            pump_blockers = rt.pump.blockers()
+            out["pump"] = {
+                "can_start": not pump_blockers and not rt.pump.busy,
+                "blockers": pump_blockers,
+                "already_on": rt.pump.confirmed_on,
+            }
+        return out
 
     @app.post("/api/tests", summary="시험 시작", status_code=201, tags=["시험"])
-    def start_test(body: TestCreate) -> dict[str, Any]:
+    def start_test(body: TestCreate, request: Request) -> dict[str, Any]:
+        targets = body.target_duration_s is not None or body.target_volume_l is not None
+        if body.pump or targets:
+            _local_only(request, "펌프 조작은")
         # 알릴 것은 시작하기 전의 상태로 적어 둔다
         warnings = [] if body.confirm is False else rt.start_warnings()
-        test = rt.start_test(body.name, body.condition, body.note, confirm=body.confirm)
+        test = rt.start_test(
+            body.name,
+            body.condition,
+            body.note,
+            confirm=body.confirm,
+            pump=body.pump,
+            target_duration_s=body.target_duration_s,
+            target_volume_l=body.target_volume_l,
+            requested_at=_received_at(request),
+        )
         return {**test_dict(test), "warnings": warnings}
 
     @app.post(
@@ -412,7 +508,8 @@ def create_app(
         return {**test_dict(test), "alarms": alarms}
 
     @app.post("/api/tests/{test_id}/stop", summary="시험 종료, 요약 계산", tags=["시험"])
-    def stop_test(test_id: int, body: TestStop | None = None) -> dict[str, Any]:
+    def stop_test(test_id: int, request: Request, body: TestStop | None = None) -> dict[str, Any]:
+        _local_while_pump(request, "시험 종료는")
         return test_dict(rt.stop_test(test_id, aborted=bool(body and body.aborted)))
 
     @app.post("/api/tests/{test_id}/resume", summary="중단된 시험 이어서 기록", tags=["시험"])
@@ -565,6 +662,8 @@ def create_app(
         body = dict(body)
         # 잠금 번호는 이 경로로 바꾸지 않는다(/api/system/lock). 저장된 값을 그대로 둔다
         body["security"] = rt.file_config.security.model_dump(mode="json")
+        if "pump" not in body:  # 펌프를 모르는 옛 화면이 보낸 설정: 펌프 항목은 그대로 둔다
+            body["pump"] = rt.file_config.pump.model_dump(mode="json")
         try:
             new = parse_config(body)
         except ConfigError as exc:
@@ -579,6 +678,9 @@ def create_app(
             )
         if new.server.lan_access != rt.file_config.server.lan_access:
             _local_only(request, "다른 기기 접속 허용은")
+        old = rt.file_config
+        if new.pump != old.pump or (old.pump.enabled and pump_guard_changes(old, new)):
+            _local_with_pump(request)
         rt.check_config_change(new)
         try:
             restart = rt.apply_config(new)
@@ -589,6 +691,8 @@ def create_app(
     @app.post("/api/calibration/zero", summary="영점 맞춤", tags=["설정"])
     def calibration_zero(request: Request, body: ZeroRequest | None = None) -> dict[str, Any]:
         _need_unlock(request)
+        if rt.pump.enabled:
+            _local_with_pump(request)
         return rt.zero(force=bool(body and body.force))
 
     @app.get("/api/calibration/measure", summary="보정 전 전류의 최근 5초 평균", tags=["설정"])
@@ -599,6 +703,8 @@ def create_app(
     @app.post("/api/calibration/current", summary="전류 2점 보정값 계산·저장", tags=["설정"])
     def calibration_current(body: CurrentCalibration, request: Request) -> dict[str, Any]:
         _need_unlock(request)
+        if rt.pump.enabled:
+            _local_with_pump(request)
         _check_channel(body.channel, rt.config)
         return rt.calibrate_current(body.channel, body.measured_at_4, body.measured_at_20)
 
@@ -671,11 +777,13 @@ def create_app(
         }
 
     @app.post("/api/system/restart", summary="프로그램 다시 시작 (시험 중에는 거부)", tags=["장치"])
-    def system_restart() -> dict[str, Any]:
+    def system_restart(request: Request, body: Confirm | None = None) -> dict[str, Any]:
         _refuse_during_test("다시 시작할")
+        _local_while_pump(request, "다시 시작은")
         restart = getattr(app.state, "request_restart", None)
         if restart is None:
             raise ApiError(501, "이 실행 방식에서는 다시 시작할 수 없습니다.", "unsupported")
+        rt.pump.make_safe("프로그램 다시 시작", confirm=bool(body and body.confirm))
         restart()
         return {"restarting": True}
 
@@ -693,11 +801,14 @@ def create_app(
         }
 
     @app.post("/api/system/update", summary="지금 갱신 (시험 중에는 거부)", tags=["장치"])
-    def post_update() -> dict[str, Any]:
+    def post_update(request: Request, body: Confirm | None = None) -> dict[str, Any]:
         _refuse_during_test("업데이트할")
+        _local_while_pump(request, "업데이트는")
+        rt.pump.make_safe("업데이트", confirm=bool(body and body.confirm))
         try:
             getattr(app.state, "start_update", start_update)()
         except UpdateError as exc:
+            rt.pump.release_hold()
             raise ApiError(501, str(exc), "unsupported") from exc
         return {"started": True}
 
@@ -713,7 +824,13 @@ def create_app(
                 "다시 켠 뒤에 이어서 기록할 수 있습니다.",
                 "test_running",
             )
-        rt.power(action)
+        what = "장치 끄기" if action == "poweroff" else "장치 다시 켜기"
+        rt.pump.make_safe(what, confirm=bool(body and body.confirm))
+        try:
+            rt.power(action)
+        except RequestError:
+            rt.pump.release_hold()
+            raise
         if action == "poweroff":
             message = "장치를 끕니다. 본체의 초록 불이 꺼진 뒤에 전원을 내리세요."
         else:
@@ -800,11 +917,117 @@ def create_app(
         _need_unlock(request)
         _refuse_during_test("설정을 되살릴")
         new = rt.exporter.load_backup_config(body.name)
+        rt.pump.make_safe("설정 되살리기", confirm=body.confirm)
         try:
             restart = rt.apply_config(new, reason=f"백업에서 설정 되살림: {body.name}")
         except OSError as exc:
             raise ApiError(500, f"설정 파일을 저장하지 못했습니다: {exc}", "io") from exc
+        finally:
+            rt.pump.release_hold()
         return {"restart_required": restart, "config": _config_json()}
+
+    # --- 펌프 ------------------------------------------------------------------
+
+    @app.get("/api/pump", summary="펌프 상태 (연결하지 않았으면 null)", tags=["펌프"])
+    def pump_status() -> dict[str, Any]:
+        return {"configured": rt.pump.enabled, "pump": rt.pump.status()}
+
+    @app.post("/api/pump/on", summary="펌프 켜기 (본체 화면만, 확인까지 기다림)", tags=["펌프"])
+    def pump_on(request: Request) -> dict[str, Any]:
+        _local_only(request, "펌프 조작은")
+        rt.pump.turn_on("user", _received_at(request))
+        return {"ok": True, "pump": rt.pump.status()}
+
+    @app.post("/api/pump/off", summary="펌프 정지 (본체 화면만, 기다리지 않음)", tags=["펌프"])
+    async def pump_off(request: Request) -> dict[str, Any]:
+        # 다른 요청이 작업 스레드를 다 쓰고 있어도 바로 나가게 여기서 직접 보낸다
+        _local_only(request, "펌프 조작은")
+        if not rt.pump.enabled:
+            raise ApiError(409, "펌프가 연결되어 있지 않습니다.", "pump_not_configured")
+        sent = rt.pump.request_off("user")
+        message = (
+            "끄기를 보냈습니다. 꺼진 것을 확인하는 중입니다."
+            if sent
+            else "차단기에 끄기를 보내지 못했습니다. 차단기 손잡이를 직접 내리세요."
+        )
+        return {"sent": sent, "message": message}
+
+    @app.post("/api/pump/ack", summary="자동 정지 확인 (켜지는 않음, 본체 화면만)", tags=["펌프"])
+    def pump_ack(request: Request) -> dict[str, Any]:
+        _local_only(request, "펌프 조작은")
+        return {"acknowledged": rt.pump.ack(), "pump": rt.pump.status()}
+
+    def _setup_allowed(request: Request) -> None:
+        _local_only(request, "펌프 설정은")
+        _need_unlock(request)
+
+    @app.get("/api/pump/setup", summary="펌프 설정 화면의 모든 상태", tags=["펌프"])
+    def pump_setup(request: Request) -> dict[str, Any]:
+        """화면이 열려 있는 동안 1초쯤마다 부른다. 부르지 않으면 연결하기를 그만둔다."""
+        _local_only(request, "펌프 설정은")
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/setup/dongle", summary="Zigbee 동글 직접 고르기", tags=["펌프"])
+    def pump_dongle(body: DongleChoice, request: Request) -> dict[str, Any]:
+        _setup_allowed(request)
+        rt.pump_setup.choose_dongle(body.port, body.adapter)
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/setup/pair", summary="차단기 연결하기", tags=["펌프"])
+    def pump_pair(request: Request) -> dict[str, Any]:
+        _setup_allowed(request)
+        rt.pump_setup.pair()
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/setup/cancel", summary="하던 연결·확인 그만두기", tags=["펌프"])
+    def pump_cancel(request: Request) -> dict[str, Any]:
+        _local_only(request, "펌프 설정은")  # 그만두기는 잠겨 있어도 된다
+        rt.pump_setup.cancel()
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/setup/unpair", summary="차단기 연결 끊기", tags=["펌프"])
+    def pump_unpair(request: Request, body: PumpUnpair | None = None) -> dict[str, Any]:
+        _setup_allowed(request)
+        rt.pump_setup.unpair(by_hand=bool(body and body.by_hand))
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/setup/memory-ack", summary="정전 뒤 동작 안내 확인", tags=["펌프"])
+    def pump_memory_ack(request: Request) -> dict[str, Any]:
+        _setup_allowed(request)
+        rt.pump_setup.ack_memory()
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/check/start", summary="켜고 끄기 확인 시작", tags=["펌프"])
+    def pump_check(request: Request) -> dict[str, Any]:
+        _setup_allowed(request)
+        rt.pump_setup.start_check()
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/check/answer", summary="켜고 끄기 확인의 답", tags=["펌프"])
+    def pump_answer(body: PumpAnswer, request: Request) -> dict[str, Any]:
+        _local_only(request, "펌프 설정은")
+        rt.pump_setup.answer(body.yes)
+        return rt.pump_setup.info()
+
+    @app.post("/api/pump/timer-check/start", summary="차단기 자체 타이머 확인", tags=["펌프"])
+    def pump_timer_check(request: Request) -> dict[str, Any]:
+        _setup_allowed(request)
+        rt.pump_setup.start_timer_check()
+        return rt.pump_setup.info()
+
+    if rt.sim_breaker is not None:
+
+        @app.post("/api/sim/pump", summary="모의 차단기 고장 흉내 (모의 모드만)", tags=["펌프"])
+        def sim_pump(body: SimPump, request: Request) -> dict[str, Any]:
+            _local_only(request, "모의 고장은")
+            changes = body.model_dump(exclude_none=True)
+            toggle, cut = changes.pop("toggle", None), changes.pop("power_cut", False)
+            rt.sim_breaker.set_fault(**changes)
+            if toggle is not None:
+                rt.sim_breaker.toggle(toggle)
+            if cut:
+                rt.sim_breaker.power_cut()
+            return {"relay": rt.sim_breaker.breaker.relay, "faults": vars(rt.sim_breaker.faults)}
 
     # --- 장치: 설정 잠금 -----------------------------------------------------------
 

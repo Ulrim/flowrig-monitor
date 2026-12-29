@@ -50,7 +50,7 @@
       const refs = {}, units = {};
       const stat = (key) => { refs[key] = h("span", {}, "--"); units[key] = h("small", {}); return h("div", { class: "stat" }, h("div", { class: "label" }, QUANT[key].name, units[key]), h("div", { class: "v" }, refs[key])); };
       const result = h("div", { class: "statusline" });
-      const FORCE = { flow_unknown: "펌프가 멈춘 것을 직접 확인했습니까?", flow_not_zero: "펌프가 도는 중에 맞추면 필터의 실제 차압까지 지워집니다.", dp_too_large: "센서 사이의 차이가 원래 이만큼이라면 진행해도 됩니다." };
+      const FORCE = { flow_unknown: "펌프가 멈춘 것을 직접 확인했습니까?", flow_not_zero: "펌프가 도는 중에 맞추면 필터의 실제 차압까지 지워집니다.", pump_unknown: "차단기 손잡이가 내려가 있고 펌프가 멈춘 것을 직접 보았습니까?", dp_too_large: "센서 사이의 차이가 원래 이만큼이라면 진행해도 됩니다." };
       const run = async (force) => {
         try {
           const r = await api.post("/api/calibration/zero", { force });
@@ -96,8 +96,11 @@
         const v = FR.values();
         for (const k of Object.keys(refs)) { refs[k].textContent = v ? FR.qtext(k, v[k]) : "--"; units[k].textContent = QUANT[k].unit(); }
         const busy = testRunning();
-        startBtn.disabled = clearBtn.disabled = busy;
-        warn.textContent = busy ? "시험 중에는 영점을 맞출 수 없습니다." : v && v.flow_lpm > 0.3 ? "지금 물이 흐르고 있습니다. 펌프를 멈춘 뒤 맞추세요." : "";
+        const p = FR.pump(), far = !!p && !FR.isLocal;
+        const running = !!p && ["on", "turning_on", "turning_off"].includes(p.state);
+        startBtn.disabled = clearBtn.disabled = busy || running;
+        startBtn.hidden = clearBtn.hidden = far;
+        warn.textContent = far ? FR.FAR_NOTE : running ? "펌프가 켜져 있는 동안에는 영점을 맞출 수 없습니다. 펌프를 끄고 멈춘 뒤 하세요." : busy ? "시험 중에는 영점을 맞출 수 없습니다." : v && v.flow_lpm > 0.3 ? "지금 물이 흐르고 있습니다. 펌프를 멈춘 뒤 맞추세요." : "";
       }, 1000);
     },
   };
@@ -272,7 +275,8 @@
           step("1", "센서 선을 빼고 전류 신호 발생기로 4 mA를 넣은 뒤 누르세요", "m4", "4 mA 잡기"),
           step("2", "같은 방법으로 20 mA를 넣은 뒤 누르세요", "m20", "20 mA 잡기"),
           h("div", { class: "step" }, h("span", { class: "no" }, "3"), h("span", { class: "txt" }, `두 값을 잡았으면 저장하세요. ${now}`), h("button", { class: "btn primary", disabled: cal.m4 === null || cal.m20 === null, onclick: FR.once(() => save(false)) }, "보정값 저장"))),
-        testRunning() ? h("div", { class: "note warn" }, "시험 중에는 보정값을 저장할 수 없습니다.") : null);
+        testRunning() ? h("div", { class: "note warn" }, "시험 중에는 보정값을 저장할 수 없습니다.")
+          : FR.pump() && !FR.isLocal ? h("div", { class: "note warn" }, FR.FAR_NOTE) : null);
       ctx.every(async () => {
         try {
           lastMeasure = await api.get(`/api/calibration/measure?channel=${cal.channel}`);

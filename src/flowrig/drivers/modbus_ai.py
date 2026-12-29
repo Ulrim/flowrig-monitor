@@ -2,40 +2,43 @@
 
 from __future__ import annotations
 
-import glob
 import inspect
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from pymodbus.client import ModbusSerialClient
 from pymodbus.exceptions import ModbusException
 
+from flowrig import serialports
 from flowrig.config import ModbusAiConfig, SerialConfig
 from flowrig.drivers.base import AnalogInputDriver, DriverError
 
 log = logging.getLogger(__name__)
 
 
-PORT_PATTERNS = ("/dev/serial/by-id/*", "/dev/ttyUSB*", "/dev/ttyACM*")
-
-
 def find_ports() -> list[str]:
-    """꽂혀 있는 USB 직렬 장치. 이름이 바뀌지 않는 by-id 경로가 있으면 그것만 돌려준다."""
-    for pattern in PORT_PATTERNS:
-        found = sorted(glob.glob(pattern))
-        if found:
-            return found
-    return []
+    """센서용으로 쓸 수 있는 USB 직렬 장치. 펌프 차단기용 Zigbee 동글은 빼고 돌려준다."""
+    return serialports.sensor_ports()
 
 
 def resolve_port(port: str, finder: Callable[[], list[str]] = find_ports) -> str:
     """설정의 port가 auto(또는 예전 자리표시)이면 꽂힌 컨버터를 찾아 그 경로를 돌려준다."""
     if port != "auto" and "XXXX" not in port:
+        # 직접 적은 경로가 우선이지만, 펌프 통신이 쓰는 동글이면 열지 않는다(둘 다 망가진다)
+        if str(Path(port).resolve()) in serialports.zigbee_real_ports():
+            raise DriverError(
+                f"설정의 serial.port({port})는 펌프 차단기용 Zigbee 동글입니다. "
+                "센서용 USB 통신 변환기의 경로로 고치거나 auto로 두세요"
+            )
         return port
     found = finder()
     if not found:
-        raise DriverError("USB-RS485 컨버터를 찾지 못했습니다. USB에 꽂혀 있는지 확인하세요")
+        raise DriverError(
+            "센서용 USB 장치가 없습니다. USB-RS485 컨버터를 찾지 못했습니다. "
+            "USB에 꽂혀 있는지 확인하세요"
+        )
     if len(found) > 1:
         raise DriverError(
             "USB 직렬 장치가 여러 개입니다. 설정의 serial.port에 하나를 적으세요: "

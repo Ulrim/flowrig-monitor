@@ -1,7 +1,7 @@
 #!/bin/bash
 # 수류 시험장치 모니터링 설치 (Raspberry Pi OS 64bit Bookworm 이상, 데스크톱 포함판)
 #
-#   sudo ./deploy/install.sh [--cloud=on|off] [--force]
+#   sudo ./deploy/install.sh [--cloud=on|off] [--pump] [--force]
 #
 # 여러 번 실행해도 된다. 기존 설정(/etc/flowrig/config.yaml)과 데이터(/var/lib/flowrig)는 건드리지 않는다.
 # 새 판은 옆 폴더에 끝까지 만든 뒤 한 번에 바꾸므로, 도중에 실패하면 쓰던 판이 그대로 남는다.
@@ -9,25 +9,29 @@
 # 고를 수 있는 것 (환경 변수 또는 인자)
 #   --cloud=off | FLOWRIG_CLOUD=0   외부 저장(시험 기록을 인터넷 너머 저장소로 올리기)을 끈 채로 설정을 만든다.
 #                                   기본은 켬. 설정 파일을 새로 만들 때만 적용된다(나중에는 화면의 설정 > 외부 저장).
-#   --force     | FLOWRIG_FORCE=1   시험이 진행 중이어도 설치한다(시험이 '중단됨'으로 남는다).
+#   --pump      | FLOWRIG_PUMP=1    펌프 차단기(Zigbee) 통신 프로그램도 설치한다(deploy/install-pump.sh). 기본은 설치하지 않음.
+#                                   전에 설치한 장치에서는 이 인자가 없어도 새 판에 맞춘다.
+#   --force     | FLOWRIG_FORCE=1   시험이 진행 중이거나 펌프가 켜져 있어도 설치한다(시험은 '중단됨'으로 남고 펌프는 꺼진다).
 #   FLOWRIG_USER=이름               화면에 로그인하는 사용자(기본: sudo를 실행한 사용자)
 #   FLOWRIG_KOREAN=0                한국어·시간대 설정을 건너뛴다
 #   FLOWRIG_APT=0                   꾸러미(apt) 설치를 건너뛴다(인터넷이 없을 때)
 #   FLOWRIG_WHEELS=폴더             파이썬 꾸러미를 인터넷 대신 이 폴더의 바퀴(.whl) 파일로 설치한다
 #
-# 인터넷이 필요한 곳: 1단계(apt), 2단계(파이썬 꾸러미, 구성이 바뀌었을 때만). 나머지는 필요 없다.
+# 인터넷이 필요한 곳: 1단계(apt), 2단계(파이썬 꾸러미, 구성이 바뀌었을 때만), 펌프 설치. 나머지는 필요 없다.
 set -euo pipefail
 umask 022
 
 CLOUD="${FLOWRIG_CLOUD:-1}"
 FORCE="${FLOWRIG_FORCE:-0}"
+PUMP="${FLOWRIG_PUMP:-0}"
 for arg in "$@"; do
     case "$arg" in
         --cloud=on) CLOUD=1 ;;
         --cloud=off) CLOUD=0 ;;
+        --pump) PUMP=1 ;;
         --force) FORCE=1 ;;
-        -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        *) echo "모르는 인자입니다: $arg  (--cloud=on|off, --force)" >&2; exit 1 ;;
+        -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "모르는 인자입니다: $arg  (--cloud=on|off, --pump, --force)" >&2; exit 1 ;;
     esac
 done
 [ "$CLOUD" = 0 ] || CLOUD=1
@@ -73,8 +77,10 @@ server_port() {   # 설정에 적힌 포트(읽지 못하면 8080)
     echo "$port"
 }
 status_json() { curl -fs -m 5 "http://127.0.0.1:$(server_port)/api/status" 2>/dev/null; }
-test_running() {   # 진행 중이거나 중단된 채 남은 시험이 있는가. 프로그램이 없거나 죽어 있으면 없다고 본다
-    status_json | python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(0 if d.get("test") or d.get("interrupted") else 1)' 2>/dev/null
+BUSY=""
+test_running() {   # 진행 중이거나 중단된 채 남은 시험이 있거나 펌프가 켜져 있는가. 프로그램이 없거나 죽어 있으면 없다고 본다
+    BUSY="$(status_json | busy_kind || true)"
+    [ -n "$BUSY" ]
 }
 wait_for_program() {   # wait_for_program <커밋> <초>: 새 판의 프로그램이 응답할 때까지 기다린다
     local i
@@ -89,50 +95,6 @@ wait_for_program() {   # wait_for_program <커밋> <초>: 새 판의 프로그�
 # shellcheck disable=SC1090
 [ -n "${FLOWRIG_INSTALL_HOOKS:-}" ] && . "$FLOWRIG_INSTALL_HOOKS"
 # -------------------------------------------------------------------------------
-
-# --- 진행 기록: 끝에 한눈에 보여 준다 ----------------------------------------------
-DONE=()        # 끝난 단계
-WARNINGS=()    # 확인이 필요한 것
-STEP=""
-step() {   # step <이름>: 앞 단계를 끝난 것으로 적고 새 단계를 시작한다
-    [ -z "$STEP" ] || DONE+=("$STEP")
-    STEP="$1"
-    echo
-    echo "== $1"
-}
-warn() { WARNINGS+=("$1"); echo "   ※ $1"; }
-summary() {   # summary [종료 값]
-    local code="${1:-$?}" line
-    trap - EXIT
-    if [ "$code" = 0 ] && [ -n "$STEP" ]; then DONE+=("$STEP"); STEP=""; fi
-    echo
-    echo "================ 설치 결과 ================"
-    for line in "${DONE[@]+"${DONE[@]}"}"; do echo " ✔ $line"; done
-    if [ "$code" != 0 ]; then
-        echo " ✘ ${STEP:-준비} — 여기서 멈췄습니다. 위의 오류를 확인하세요."
-        if [ "${SWITCHED:-0}" != 1 ]; then echo "   쓰던 판과 설정은 그대로입니다. 문제를 고친 뒤 같은 명령을 다시 실행하면 됩니다."; fi
-    fi
-    for line in "${CHECKS[@]+"${CHECKS[@]}"}"; do echo "$line"; done
-    if [ "${#WARNINGS[@]}" -gt 0 ]; then
-        echo
-        echo "확인이 필요한 항목 ${#WARNINGS[@]}개:"
-        for line in "${WARNINGS[@]}"; do echo " ※ $line"; done
-    fi
-    echo "==========================================="
-    if [ "$code" = 0 ]; then
-        echo "${RESULT_LINE:-설치를 마쳤습니다.}"
-        for line in "${FOOTER[@]+"${FOOTER[@]}"}"; do echo "$line"; done
-    fi
-    exit "$code"
-}
-CHECKS=(); FOOTER=(); RESULT_LINE=""; SWITCHED=0
-check() {   # check <ok|no|info> <글>
-    case "$1" in
-        ok) CHECKS+=(" ✔ $2") ;;
-        no) CHECKS+=(" ✘ $2"); WARNINGS+=("$2") ;;
-        *) CHECKS+=(" · $2") ;;
-    esac
-}
 
 # ================================================================================
 need_root
@@ -155,10 +117,16 @@ if ! flock -n 8; then
     exit 1
 fi
 if test_running; then
-    if [ "$FORCE" = 1 ]; then
+    if [ "$FORCE" = 1 ] && [ "$BUSY" = pump ]; then
+        warn "펌프가 켜져 있는데 설치했습니다(--force). 다시 시작하면서 펌프를 끕니다. 꺼졌는지 눈으로 확인하세요."
+    elif [ "$FORCE" = 1 ]; then
         warn "시험이 진행 중인데 설치했습니다(--force). 그 시험은 '중단됨'으로 남습니다."
     else
-        echo "시험이 진행 중입니다. 시험을 끝낸 뒤에 다시 실행하세요." >&2
+        if [ "$BUSY" = pump ]; then
+            echo "펌프가 켜져 있거나 꺼진 것이 확인되지 않았습니다. 화면에서 펌프를 끈 뒤에 다시 실행하세요." >&2
+        else
+            echo "시험이 진행 중입니다. 시험을 끝낸 뒤에 다시 실행하세요." >&2
+        fi
         echo "그래도 지금 설치하려면:  sudo FLOWRIG_FORCE=1 $0" >&2
         exit 1
     fi
@@ -323,6 +291,13 @@ systemctl daemon-reload
 systemctl enable flowrig.service
 systemctl restart flowrig.service
 systemctl enable --now flowrig-update.timer || warn "자동 갱신 주기 등록 실패"
+
+if [ "$PUMP" = 1 ] || pump_installed; then
+    step "펌프 차단기 통신 프로그램 (인터넷 필요)"
+    # 실패해도 센서 화면 설치는 끝난 것이다. 까닭은 위에 나오고, 여기서는 다시 할 방법만 알린다
+    FLOWRIG_LOCKED=1 "$APP/deploy/install-pump.sh" 8>&- \
+        || warn "펌프 통신 프로그램을 설치하지 못했습니다. 다시 하려면:  sudo ${APP#"$ROOT"}/deploy/install-pump.sh"
+fi
 
 # --- 마무리 점검 ----------------------------------------------------------------
 echo

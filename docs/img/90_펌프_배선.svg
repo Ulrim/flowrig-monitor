@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 960" width="1600" height="960"
+     font-family="'Noto Sans CJK KR','Noto Sans KR','NanumGothic','Malgun Gothic',sans-serif" fill="#1c2733">
+  <title>펌프 배선과 통신 개념도</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#6a3fb5"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10z" fill="#5b6875"/></marker>
+  </defs>
+  <rect width="1600" height="960" fill="#fff"/>
+  <text x="60" y="58" font-size="36" font-weight="700">펌프 배선과 통신 (개념도)</text>
+  <text x="60" y="100" font-size="24" fill="#b3261e" font-weight="700">220 V 배선은 전기 기술자가, 위쪽 전원을 내리고 합니다. 단자 자리는 제품 설명서를 따릅니다.</text>
+
+  <!-- 접지 -->
+  <path d="M185 400V445H1365V400" fill="none" stroke="#2e8b45" stroke-width="5" stroke-dasharray="18 7"/>
+  <text x="560" y="475" font-size="21" fill="#2e8b45">접지선 (끊지 않고 펌프까지)</text>
+
+  <!-- 전원선 -->
+  <g stroke-width="6" fill="none">
+    <path d="M60 300H140M230 300H520M620 300H880M990 300H1300" stroke="#8a4b20"/>
+    <path d="M60 355H140M230 355H520M620 355H1300" stroke="#1f5fbf"/>
+    <path d="M345 300V560" stroke="#8a4b20"/><path d="M385 355V560" stroke="#1f5fbf"/>
+  </g>
+  <circle cx="345" cy="300" r="8" fill="#8a4b20"/><circle cx="385" cy="355" r="8" fill="#1f5fbf"/>
+
+  <!-- 상자 -->
+  <g fill="none" stroke-width="3">
+    <rect x="60" y="150" width="250" height="250" rx="12" stroke="#394653"/>
+    <rect x="450" y="150" width="250" height="250" rx="12" stroke="#394653" stroke-dasharray="12 8"/>
+    <rect x="790" y="150" width="300" height="250" rx="12" stroke="#0b63c5" stroke-width="5"/>
+    <rect x="1190" y="150" width="350" height="250" rx="12" stroke="#394653"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="185" y="190" font-size="26" font-weight="700">누전 차단기</text>
+    <text x="185" y="222" font-size="20">분전반, 2극</text>
+    <text x="185" y="249" font-size="20">펌프 용량에 맞는 것</text>
+    <text x="575" y="190" font-size="26" font-weight="700">비상 정지</text>
+    <text x="575" y="222" font-size="20">+ 기계식 압력 스위치</text>
+    <text x="575" y="249" font-size="20">(꼭 따로 답니다)</text>
+    <text x="940" y="190" font-size="26" font-weight="700" fill="#0b63c5">Zigbee 차단기</text>
+    <text x="940" y="222" font-size="20">화면이 켜고 끕니다</text>
+    <text x="940" y="249" font-size="20">한 선만 끊습니다 (1P)</text>
+    <text x="1365" y="190" font-size="26" font-weight="700">펌프</text>
+    <text x="1365" y="222" font-size="20">한일 KPH-605DI</text>
+    <text x="1365" y="249" font-size="20">단상 220 V, 600 W</text>
+  </g>
+
+  <!-- 접점 -->
+  <g stroke="#1c2733" stroke-width="5" fill="#fff">
+    <path d="M140 300 224 272M140 355 224 327M520 300 612 270M520 355 612 325M880 300 982 268"/>
+    <circle cx="140" cy="300" r="7"/><circle cx="230" cy="300" r="7"/><circle cx="140" cy="355" r="7"/><circle cx="230" cy="355" r="7"/>
+    <circle cx="520" cy="300" r="7"/><circle cx="620" cy="300" r="7"/><circle cx="520" cy="355" r="7"/><circle cx="620" cy="355" r="7"/>
+    <circle cx="880" cy="300" r="7"/><circle cx="990" cy="300" r="7"/>
+    <circle cx="1365" cy="327" r="62" stroke-width="4"/>
+  </g>
+  <text x="1365" y="341" font-size="38" font-weight="700" text-anchor="middle">M</text>
+  <text x="708" y="290" font-size="20" fill="#8a4b20" font-weight="700">전압선</text>
+  <text x="708" y="381" font-size="20" fill="#1f5fbf" font-weight="700">중성선</text>
+  <text x="940" y="384" font-size="19" text-anchor="middle" fill="#1f5fbf">이 선은 끊기지 않습니다</text>
+
+  <!-- 아래쪽: 본체와 통신 -->
+  <g fill="none" stroke="#394653" stroke-width="3">
+    <rect x="230" y="560" width="270" height="120" rx="12"/>
+    <rect x="610" y="540" width="290" height="160" rx="12"/>
+    <rect x="1080" y="520" width="230" height="84" rx="12" stroke="#6a3fb5" stroke-width="4"/>
+    <rect x="1080" y="640" width="230" height="70" rx="12"/>
+    <rect x="1370" y="640" width="190" height="70" rx="12"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="365" y="600" font-size="23" font-weight="700">본체·센서 전원</text>
+    <text x="365" y="632" font-size="20">5 V 어댑터, 24 V 전원</text>
+    <text x="365" y="660" font-size="20">펌프와 같은 1번 아래</text>
+    <text x="755" y="590" font-size="26" font-weight="700">본체</text>
+    <text x="755" y="624" font-size="20">라즈베리파이 4</text>
+    <text x="755" y="652" font-size="20">+ 7인치 터치 화면</text>
+    <text x="1195" y="556" font-size="23" font-weight="700" fill="#6a3fb5">Zigbee 동글</text>
+    <text x="1195" y="586" font-size="19">Sonoff USB</text>
+    <text x="1195" y="682" font-size="21">USB-RS485 변환기</text>
+    <text x="1465" y="670" font-size="20">변환 모듈 3개</text>
+    <text x="1465" y="697" font-size="19">압력 2, 유량 1</text>
+  </g>
+  <g fill="none" stroke="#5b6875" stroke-width="4">
+    <path d="M500 620H604" marker-end="url(#b)"/>
+    <path d="M900 575H1076" stroke-dasharray="14 7"/>
+    <path d="M900 675H1076M1310 675H1370"/>
+  </g>
+  <text x="988" y="528" font-size="19" text-anchor="middle">USB 연장선</text>
+  <text x="988" y="556" font-size="19" text-anchor="middle">검은색 USB 2.0</text>
+  <text x="988" y="662" font-size="19" text-anchor="middle">USB</text>
+  <path d="M1195 516C1195 455 1090 500 1030 408" fill="none" stroke="#6a3fb5" stroke-width="4" stroke-dasharray="4 9" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="1212" y="492" font-size="21" fill="#6a3fb5" font-weight="700">무선 (Zigbee)</text>
+
+  <!-- 설명 -->
+  <path d="M60 745H1540" stroke="#c4ccd4" stroke-width="2"/>
+  <g font-size="21">
+    <text x="100" y="784">Zigbee 차단기의 63 A는 600 W 펌프를 보호하기에 너무 큽니다. 펌프를 지키는 누전 차단기는 위쪽에 따로 둡니다.</text>
+    <text x="100" y="820">화면이나 통신이 고장 나도 펌프의 전기를 끊는 장치입니다. 화면의 「펌프 정지」는 비상 정지가 아닙니다.</text>
+    <text x="100" y="856">꺼져 있어도 다른 한 선에는 전기가 살아 있을 수 있습니다. 펌프를 만지기 전에는 1번을 내립니다.</text>
+    <text x="100" y="892">전기가 나가면 본체와 펌프가 함께 꺼지게, 같은 누전 차단기 아래에 둡니다.</text>
+    <text x="100" y="928">본체와 USB 3.0에서 떼어 놓습니다. 차단기가 금속 함 안에 있으면 동글(안테나)은 함 밖, 가까운 곳에 둡니다.</text>
+  </g>
+  <!-- 번호 -->
+  <g>
+    <circle cx="60" cy="150" r="15" fill="#394653"/><text x="60" y="157" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+    <circle cx="450" cy="150" r="15" fill="#394653"/><text x="450" y="157" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+    <circle cx="790" cy="150" r="15" fill="#0b63c5"/><text x="790" y="157" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+    <circle cx="230" cy="560" r="15" fill="#394653"/><text x="230" y="567" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+    <circle cx="1080" cy="520" r="15" fill="#6a3fb5"/><text x="1080" y="527" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+    <circle cx="75" cy="777" r="15" fill="#394653"/><text x="75" y="784" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+    <circle cx="75" cy="813" r="15" fill="#394653"/><text x="75" y="820" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+    <circle cx="75" cy="849" r="15" fill="#0b63c5"/><text x="75" y="856" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">3</text>
+    <circle cx="75" cy="885" r="15" fill="#394653"/><text x="75" y="892" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">4</text>
+    <circle cx="75" cy="921" r="15" fill="#6a3fb5"/><text x="75" y="928" font-size="20" font-weight="700" fill="#fff" text-anchor="middle">5</text>
+  </g>
+</svg>
