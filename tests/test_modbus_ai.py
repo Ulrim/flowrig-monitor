@@ -11,7 +11,7 @@ from pymodbus.exceptions import ModbusIOException
 
 from flowrig.config import ModbusAiConfig, SerialConfig
 from flowrig.drivers.base import DriverError
-from flowrig.drivers.modbus_ai import UNIT_GAP_S, ModbusAnalogInput, resolve_port
+from flowrig.drivers.modbus_ai import UNIT_GAP_S, ModbusAnalogInput, find_answer, resolve_port
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pty가 필요하다")
 
@@ -187,3 +187,41 @@ def test_line_is_quiet_before_calling_another_module():
     gaps = [b[1] - a[2] for a, b in zip(calls, calls[1:], strict=False)]
     assert gaps[0] < UNIT_GAP_S / 2  # 같은 모듈을 이어 읽을 때는 늦추지 않는다
     assert gaps[1] >= UNIT_GAP_S * 0.95 and gaps[2] >= UNIT_GAP_S * 0.95
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"\x00", b""),
+        (b"\xff", b""),
+        (b"\x00\x00\xff", b""),
+        (b"", b"\x00"),
+        (b"\x01\x04", b"\xff\xff"),
+    ],
+)
+def test_stray_bytes_around_the_answer_are_ignored(before, after):
+    """모듈을 여럿 달면 대답 앞뒤에 엉뚱한 바이트가 섞일 수 있다."""
+    m = FakeModules()
+    driver = ModbusAnalogInput(SerialConfig(port=m.port, timeout_s=0.2), ModbusAiConfig())
+    whole = os.write
+
+    def noisy(fd, data):
+        return whole(fd, before + data + after if fd == m.master_fd else data)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(os, "write", noisy)
+        for unit in (1, 2, 1, 2):
+            assert driver.read_raw(unit) == m.values[unit]
+            assert driver.probe(unit)[0] == m.values[unit]
+        driver.write_register(1, 0x32, 7)
+    assert m.written
+    driver.close()
+
+
+def test_echoed_request_is_not_taken_for_an_answer():
+    """보낸 것을 되돌려 주는 변환기에서도 대답만 골라 읽고, 대답이 없으면 없다고 한다."""
+    request = bytes.fromhex("01 04 00 00 00 01 31 ca")
+    assert find_answer(request, b"\x01\x04\x02", 7) == b""
+    body = b"\x01\x04\x02\x79\x12"
+    assert find_answer(request + body + crc16(body), b"\x01\x04\x02", 7)[3:5] == b"\x79\x12"
+    assert find_answer(body + b"\x00\x00", b"\x01\x04\x02", 7) == b""

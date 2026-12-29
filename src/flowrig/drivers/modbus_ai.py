@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 # 규격(Modbus RTU)은 3.5글자(9600 bps에서 약 4 ms)이고, USB 변환기의 지연을 생각해 넉넉히 둔다
 UNIT_GAP_S = 0.02
 PROBE_TIMEOUT_S = 0.15  # 모듈 찾기에서 대답을 기다리는 시간. 모듈은 0.03초쯤에 대답한다
+ANSWER_GAP_S = 0.1  # 받다가 이만큼 조용하면 대답이 끝난 것으로 본다
+MAX_NOISE = 256  # 이보다 많이 받으면 그만 듣는다
 ADDRESS_REGISTER = 0x0032
 
 
@@ -76,6 +78,17 @@ def _make_client(serial: SerialConfig) -> ModbusSerialClient:
         timeout=serial.timeout_s,
         retries=0,  # 재시도는 수집부가 주기 안에서 관리한다
     )
+
+
+def find_answer(received: bytes, header: bytes, size: int) -> bytes:
+    """받은 바이트 안에서 머리가 맞고 CRC가 맞는 대답을 찾는다. 없으면 b""."""
+    start = received.find(header)
+    while start != -1:
+        frame = received[start : start + size]
+        if len(frame) == size and crc16(frame[:-2]) == frame[-2:]:
+            return frame
+        start = received.find(header, start + 1)
+    return b""
 
 
 class ModbusAnalogInput(AnalogInputDriver):
@@ -152,9 +165,70 @@ class ModbusAnalogInput(AnalogInputDriver):
         with self._line():
             return self._read_raw(unit_id)
 
+    def _talk(self, body: bytes, header: bytes, size: int, timeout_s: float) -> tuple[bytes, bytes]:
+        """요청을 보내고 (제대로 된 대답, 받은 바이트 전부)를 돌려준다. 대답이 없으면 b"".
+
+        모듈을 여럿 달면 통신선이 바뀌는 순간 대답 앞뒤에 엉뚱한 바이트가 섞일 수 있다.
+        pymodbus는 앞에 한 바이트만 섞여도 대답을 버리므로, 받은 것 안에서 CRC가 맞는 대답을 찾는다.
+        """
+        port = self._client.socket
+        before = port.timeout
+        received = b""
+        try:
+            port.reset_input_buffer()
+            port.write(body + crc16(body))
+            port.flush()
+            port.timeout = 0.005
+            now = time.monotonic()
+            give_up, last_byte = now + max(timeout_s, size * 11 / self._serial.baudrate + 0.05), now
+            while True:
+                chunk = port.read(max(1, port.in_waiting))
+                now = time.monotonic()
+                if chunk:
+                    received, last_byte = received + chunk, now
+                    if good := find_answer(received, header, size):
+                        return good, received
+                elif now >= give_up or (received and now - last_byte > ANSWER_GAP_S):
+                    return b"", received
+                if len(received) > MAX_NOISE:
+                    return b"", received
+        except OSError as exc:  # USB 컨버터가 빠진 경우 등: 다음 읽기에서 다시 연다
+            self._drop()
+            raise DriverError(f"통신 포트 오류: {exc}") from exc
+        finally:
+            self._last_end = time.monotonic()
+            if self._client is not None:
+                with suppress(OSError):
+                    port.timeout = before
+
+    def _has_port(self) -> bool:
+        return hasattr(getattr(self._client, "socket", None), "reset_input_buffer")
+
+    def _request(self, unit_id: int) -> tuple[bytes, bytes, int]:
+        """값 읽기의 (요청, 대답의 머리, 대답의 길이)."""
+        function, count = self._ai.function, self._ai.count
+        body = bytes([unit_id, function]) + self._ai.register_address.to_bytes(2, "big")
+        return (
+            body + count.to_bytes(2, "big"),
+            bytes([unit_id, function, 2 * count]),
+            5 + 2 * count,
+        )
+
     def _read_raw(self, unit_id: int) -> int:
         self._ensure_connected()
         self._wait_quiet(unit_id)
+        if self._has_port():
+            body, header, size = self._request(unit_id)
+            good, received = self._talk(body, header, size, self._serial.timeout_s)
+            if good:
+                return int.from_bytes(good[3:5], "big")
+            refused = bytes([unit_id, self._ai.function | 0x80])
+            if code := find_answer(received, refused, 5):
+                raise DriverError(f"국번 {unit_id} 모듈이 오류를 돌려주었습니다: 코드 {code[2]}")
+            what = (
+                f"대답이 깨졌습니다({received[:16].hex(' ')})" if received else "응답하지 않습니다"
+            )
+            raise DriverError(f"국번 {unit_id} 모듈이 {what}")
         try:
             rr = self._read(
                 self._ai.register_address, count=self._ai.count, **{self._unit_kw: unit_id}
@@ -174,34 +248,12 @@ class ModbusAnalogInput(AnalogInputDriver):
 
     def probe(self, unit_id: int) -> tuple[int | None, bytes]:
         """받은 바이트를 그대로 돌려준다: 조용한 것과, 여러 모듈이 겹쳐 깨진 것을 구분하려고."""
-        function, count = self._ai.function, self._ai.count
-        body = bytes([unit_id, function]) + self._ai.register_address.to_bytes(2, "big")
-        body += count.to_bytes(2, "big")
-        size = 5 + 2 * count
+        body, header, size = self._request(unit_id)
         with self._line():
             self._ensure_connected()
             self._wait_quiet(unit_id)
-            port = self._client.socket
-            before = port.timeout
-            try:
-                port.reset_input_buffer()
-                port.write(body + crc16(body))
-                port.flush()
-                port.timeout = max(PROBE_TIMEOUT_S, size * 11 / self._serial.baudrate + 0.05)
-                answer = port.read(size)
-                if answer:  # 겹쳐 대답하면 정해진 길이보다 더 온다
-                    time.sleep(0.01)
-                    answer += port.read(port.in_waiting)
-                port.timeout = before
-            except OSError as exc:
-                self._drop()
-                raise DriverError(f"통신 포트 오류: {exc}") from exc
-            finally:
-                self._last_end = time.monotonic()
-        good = len(answer) == size and answer[:3] == bytes([unit_id, function, 2 * count])
-        if good and crc16(answer[:-2]) == answer[-2:]:
-            return int.from_bytes(answer[3:5], "big"), answer
-        return None, answer
+            good, received = self._talk(body, header, size, PROBE_TIMEOUT_S)
+        return (int.from_bytes(good[3:5], "big") if good else None), received
 
     def set_address(self, unit_id: int, new_id: int) -> None:
         self.write_register(unit_id, ADDRESS_REGISTER, new_id)
@@ -214,6 +266,14 @@ class ModbusAnalogInput(AnalogInputDriver):
     def _write_register(self, unit_id: int, address: int, value: int) -> None:
         self._ensure_connected()
         self._wait_quiet(unit_id)
+        if self._has_port():
+            body = bytes([unit_id, 6]) + address.to_bytes(2, "big") + value.to_bytes(2, "big")
+            good, received = self._talk(body, body, 8, self._serial.timeout_s)
+            if good:
+                return
+            if code := find_answer(received, bytes([unit_id, 0x86]), 5):
+                raise DriverError(f"국번 {unit_id} 모듈이 쓰기를 거부했습니다: 코드 {code[2]}")
+            raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다")
         try:
             rr = self._client.write_register(address, value, **{self._unit_kw: unit_id})
         except ModbusException as exc:
