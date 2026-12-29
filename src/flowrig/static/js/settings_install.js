@@ -150,9 +150,96 @@
   };
 
   // ---------- 통신 점검 ----------
+  // 모듈 찾기: 1번부터 불러 대답하는 모듈을 보여 주고, 응답이 없는 까닭과 확인할 것을 알려 준다.
+  // 열어 두면 되풀이해서 찾으므로, 플러그를 꽂거나 뽑으면 잠시 뒤 표가 바뀐다.
+  // 전류가 전혀 없으면 원시값이 0이라 계산값은 -120 mA가 된다. 있을 수 없는 값이므로 0으로 보여 준다
+  const shownMa = (ma) => (ma === null ? null : Math.max(0, ma));
+  function moduleFinder(ctx) {
+    const line = h("div", { class: "statusline" }, "모듈을 찾고 있습니다…");
+    const rows = h("tbody"), findings = h("div", { class: "findings" }), change = h("div", { class: "btnrow" });
+    const full = h("button", { class: "btn", onclick: () => begin(true) }, "247번까지 찾기");
+    let shown = 0, stopped = false, waiting = null, cfg = null, hold = false;
+    const begin = async (all) => {
+      try { await api.post("/api/modules/scan", { full: !!all }); stopped = false; } catch (e) {
+        stopped = true;
+        line.className = "statusline bad";
+        line.textContent = e.message;
+      }
+    };
+    const setNumber = async (current, k) => {
+      const ch = cfg.channels[k];
+      hold = true;
+      const ok = await Keyboard.confirmDialog({ message: `이 모듈을 ${ch.unit_id}번(${ch.name})으로 바꿀까요?`, sub: "다른 모듈의 초록 플러그(4칸)는 모두 뽑혀 있어야 합니다. 함께 꽂혀 있으면 같이 바뀔 수 있습니다.", ok: "바꾸기" });
+      hold = false;
+      if (!ok || !ctx.alive()) return;
+      hold = true;
+      line.className = "statusline";
+      line.textContent = "다른 모듈이 없는지 확인하고 번호를 쓰는 중입니다…";
+      change.replaceChildren();
+      try {
+        await api.post("/api/modules/number", { current, new: ch.unit_id });
+        waiting = { number: ch.unit_id, name: ch.name };
+        if (ctx.alive()) await Keyboard.alertDialog({ message: `${ch.unit_id}번으로 썼습니다`, sub: "이제 이 모듈의 초록 플러그를 뽑았다가 5초 뒤 다시 꽂으세요.\n전원이 끊겼다 들어와야 새 번호가 적용됩니다." });
+      } catch (e) { FR.fail(e); }
+      hold = false;
+    };
+    // 번호를 바꾼 뒤에는 수집이 새 번호에서 값을 읽을 때까지 기다린다
+    const waitLine = (ma) => {
+      if (ma !== undefined) waiting.ma = ma;
+      const got = waiting.ma !== undefined;
+      line.className = "statusline " + (got ? "ok" : "bad");
+      line.textContent = got ? `✔ ${waiting.number}번(${waiting.name})에서 값이 들어옵니다: ${FR.fmt(shownMa(waiting.ma), 2)} mA` : `${waiting.number}번을 기다립니다. 초록 플러그를 뽑았다가 5초 뒤 다시 꽂으세요`;
+    };
+    const draw = (r) => {
+      const answered = r.modules.filter((m) => m.good);
+      const list = r.modules.filter((m) => m.good || m.broken.length || m.key);
+      rows.replaceChildren(...list.map((m) => {
+        const [cls, text] = m.good ? (m.good < m.tries ? ["warn", "가끔 끊김"] : ["ok", "응답"]) : m.broken.length ? ["bad", "깨짐"] : ["bad", "응답 없음"];
+        return h("tr", {}, h("td", {}, `${m.unit_id}번`), h("td", {}, m.name || "쓰지 않음"), h("td", {}, FR.fmt(shownMa(m.ma), 2)), h("td", {}, FR.fmt(m.raw, 0)), h("td", {}, h("span", { class: "badge " + cls }, text)));
+      }));
+      // 가장 급한 것만 할 일까지 보여 준다. 고치면 다음 것이 올라온다
+      const top = r.findings.slice(0, 3), rest = r.findings.length - top.length;
+      findings.replaceChildren(...top.map((f, i) => h("div", { class: "finding " + f.level }, h("div", { class: "ft" }, f.title), i === 0 ? f.steps.map((s) => h("div", { class: "fs" }, s)) : null)),
+        ...(rest > 0 ? [h("div", { class: "note" }, `이 밖에 ${rest}건이 더 있습니다. 위의 것부터 해결하세요.`)] : []));
+      line.className = "statusline " + (answered.length ? "ok" : "bad");
+      if (waiting) waitLine();
+      else line.textContent = r.error ? "USB 통신 변환기를 쓸 수 없습니다" : answered.length ? `모듈 ${answered.length}개가 대답합니다: ${answered.map((m) => m.unit_id + "번").join(", ")}` : `${r.scanned_to}번까지 불렀지만 대답하는 모듈이 없습니다`;
+      const alone = answered.length === 1 && !r.modules.some((m) => m.broken.length) ? answered[0] : null;
+      if (!FR.isLocal) change.replaceChildren(h("div", { class: "note" }, "모듈 번호는 장치 본체의 화면에서만 바꿀 수 있습니다."));
+      else if (!alone || !cfg) change.replaceChildren(h("div", { class: "note" }, "모듈 번호를 바꾸려면 그 모듈의 초록 플러그만 꽂으세요."));
+      else change.replaceChildren(h("div", { class: "note" }, `${alone.unit_id}번 모듈의 번호 바꾸기`), ...CH_KEYS.filter((k) => cfg.channels[k] && cfg.channels[k].unit_id !== alone.unit_id).map((k) =>
+        h("button", { class: "btn", onclick: () => setNumber(alone.unit_id, k) }, `${cfg.channels[k].unit_id}번 ${cfg.channels[k].name}`)));
+    };
+    ctx.body.append(h("div", { class: "finder" },
+      h("div", { class: "fcol" }, line, h("table", { class: "settable dense" }, h("thead", {}, h("tr", {}, h("th", {}, "번호"), h("th", {}, "센서"), h("th", {}, "전류 (mA)"), h("th", {}, "원시값"), h("th", {}, "상태"))), rows)),
+      h("div", { class: "fcol" }, findings)), h("div", { class: "frow" }, change, full));
+    api.get("/api/config").then((c) => { cfg = c; }).catch(() => {});
+    begin(false);
+    ctx.every(async () => {
+      if (hold) return;
+      let s;
+      try { s = await api.get("/api/modules/scan"); } catch (e) { return; }
+      if (!ctx.alive() || stopped) return;
+      if (waiting) {
+        const d = await api.get("/api/diagnostics").catch(() => null);
+        if (!ctx.alive()) return;
+        const m = d && d.modules.find((x) => x.unit_id === waiting.number && x.state !== "no_response");
+        if (m) waitLine(m.ma);
+      }
+      full.disabled = s.running && s.last > 16;
+      full.textContent = s.running && s.last > 16 ? `${s.at} / ${s.last}` : "247번까지 찾기";
+      if (s.result && s.result.serial !== shown) { shown = s.result.serial; draw(s.result); }
+      if (!s.running) begin(false);
+    }, 1000);
+  }
+
   PANES.comm = {
-    title: "통신 점검", desc: "변환 모듈과 수온 센서의 응답",
+    title: "통신 점검", desc: "들어오는 값, 연결된 모듈 찾기, 문제 진단",
     build(ctx) {
+      const tab = state.settings.commTab || "live";
+      ctx.actions.append(h("div", { class: "seg" }, [["live", "지금 값"], ["find", "모듈 찾기·진단"]].map(([id, label]) =>
+        h("button", { class: tab === id ? "on" : "", onclick: () => { if (tab !== id) { state.settings.commTab = id; ctx.rebuild(); } } }, label))));
+      if (tab === "find") { moduleFinder(ctx); return; }
       const body = h("tbody");
       const tbody = h("tbody");
       const info = h("div", { class: "note" });
@@ -164,7 +251,7 @@
         try {
           const d = await api.get("/api/diagnostics");
           if (!ctx.alive()) return;
-          body.replaceChildren(...d.modules.map((m) => h("tr", {}, h("td", {}, `${m.key} ${m.name}`), h("td", {}, m.unit_id), h("td", {}, FR.fmt(m.ma, 3)), h("td", {}, FR.fmt(m.raw, 0)), h("td", {}, FR.fmt(m.last_response_ms, 1)), h("td", {}, m.error_count),
+          body.replaceChildren(...d.modules.map((m) => h("tr", {}, h("td", {}, `${m.key} ${m.name}`), h("td", {}, m.unit_id), h("td", {}, FR.fmt(shownMa(m.ma), 3)), h("td", {}, FR.fmt(m.raw, 0)), h("td", {}, FR.fmt(m.last_response_ms, 1)), h("td", {}, m.error_count),
             h("td", {}, h("span", { class: "badge " + (m.state === "ok" ? "ok" : "bad") }, m.state === "ok" ? "정상" : FR.STATE_TEXT[m.state] + (m.failing_s ? ` ${Math.round(m.failing_s)}초` : ""))))));
           const sensors = d.temperature_sensors.filter((s) => s.assigned);
           tbody.replaceChildren(...sensors.map((s) => h("tr", {}, h("td", {}, s.assigned === "TT1" ? "TT1 필터 입구" : "TT2 저수조"), h("td", {}, s.w1_id), h("td", {}, FR.fmt(s.temp_c, 2)), h("td", {}, s.last_ok_age_s === null ? "-" : `${FR.fmt(s.last_ok_age_s, 1)}초 전`),

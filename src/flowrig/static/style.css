@@ -219,6 +219,20 @@ tbody tr { border-top: 1px solid var(--line); }
 .tile span { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settable td, .settable th { padding: 4px 10px; font-size: 22px; }
 .settable.dense td { padding: 6px 10px; }
+/* 통신 점검 > 모듈 찾기·진단 */
+.finder { flex: 1; min-height: 0; display: flex; gap: 16px; }
+.finder .fcol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.finder .fcol:first-child { flex-grow: 1.2; }
+.finder .statusline { font-size: 22px; }
+.finder .settable td, .finder .settable th { padding-left: 6px; padding-right: 6px; }
+.findings { display: flex; flex-direction: column; gap: 10px; }
+.finding { padding: 8px 16px; border-radius: 10px; background: var(--panel2); border-left: 6px solid var(--green); }
+.finding.bad { border-left-color: var(--red); } .finding.warn { border-left-color: var(--amber); }
+.finding .ft { font-size: 22px; font-weight: 600; line-height: 1.3; }
+.finding .fs { font-size: 22px; line-height: 1.3; color: var(--muted); padding-left: 18px; text-indent: -18px; }
+.finding .fs::before { content: "• "; }
+.frow { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.frow .btnrow { align-items: center; }
 .steps { display: flex; flex-direction: column; gap: 8px; }
 .step { display: flex; align-items: center; gap: 14px; background: var(--panel2); border-radius: 10px; padding: 4px 12px; font-size: 22px; min-height: 60px; }
 .step .no { width: 36px; height: 36px; border-radius: 50%; background: var(--line); display: flex; align-items: center; justify-content: center; font-weight: 700; flex: none; }

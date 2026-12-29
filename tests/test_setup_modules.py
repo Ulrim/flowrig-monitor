@@ -55,7 +55,7 @@ def tool():
 
 def run(tool, bench):
     try:
-        return tool.main(["--port", bench.fake.port, "--timeout", "0.05", "--no-service"])
+        return tool.main(["--port", bench.fake.port, "--timeout", "0.15", "--no-service"])
     finally:
         bench.fake.close()
 

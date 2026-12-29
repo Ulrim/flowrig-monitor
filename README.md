@@ -242,6 +242,9 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `POST /api/pump/timer-check/start` | 차단기 자체 타이머 확인(본체만, 잠금) |
 | `POST /api/sim/pump` | 모의 차단기의 고장 흉내(모의 모드의 본체만) |
 | `GET /api/diagnostics` | 모듈·수온 센서별 통신 상태, 수집 주기 통계 |
+| `GET /api/modules/scan` | 모듈 찾기의 진행과 마지막 결과(번호, 값, 문제와 할 일) |
+| `POST /api/modules/scan` | 연결된 변환 모듈 찾기와 문제 진단(`full`이면 247번까지). 시험 중이거나 펌프가 켜져 있으면 거절 |
+| `POST /api/modules/number` | 하나만 연결한 모듈의 번호 바꾸기(본체 화면에서만) |
 | `GET /api/network`, `GET /api/network/wifi`, `POST /api/network/wifi` | 랜선·와이파이 상태, 와이파이 찾기, 연결(본체만) |
 | `GET /api/cloud`, `POST /api/cloud/rotate-code` | 인터넷 저장 상태·연결 코드, 연결 코드 새로 받기(본체만) |
 | `GET /api/system/info` | 장치 정보(버전, 주소, 저장 공간, 켜진 시간 등) |

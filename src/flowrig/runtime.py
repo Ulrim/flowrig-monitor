@@ -34,6 +34,7 @@ from flowrig.convert import ChannelState, from_bar, to_bar, two_point_calibratio
 from flowrig.drivers.base import AnalogInputDriver, TemperatureDriver
 from flowrig.exporting import Exporter
 from flowrig.lock import SettingsLock
+from flowrig.modscan import ModuleScanner
 from flowrig.network import Network, lan_addresses
 from flowrig.pump import zigbee
 from flowrig.pump.controller import CLIENT_ID, Hooks, PumpController, TestRun
@@ -149,6 +150,7 @@ class Runtime:
         self.tag = version["tag"]  # 출시 판 이름(v1.0.0). 개발 실행이면 None
         self.installed_at = version["installed_at"]
         self.collector = Collector(self.config, self.ai, self.poller, clock=clock)
+        self.modules = ModuleScanner(self.ai, lambda: self.config)
         self.recorder = Recorder(self.config, storage, self.collector, clock=clock)
         self.alarms = AlarmEngine(storage, clock=clock)
         self._make_pump(pump_timing)

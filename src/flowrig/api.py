@@ -31,6 +31,7 @@ from flowrig.config import (
     parse_config,
     pump_guard_changes,
 )
+from flowrig.drivers.base import DriverError
 from flowrig.exporting import (
     ExportError,
     iter_report_csv_bytes,
@@ -40,6 +41,7 @@ from flowrig.exporting import (
 )
 from flowrig.lock import HEADER as UNLOCK_HEADER
 from flowrig.lock import LockError, check_pin_format, hash_pin
+from flowrig.modscan import FULL_LAST, QUICK_LAST
 from flowrig.network import NetworkError, lan_addresses
 from flowrig.pump.controller import PumpError
 from flowrig.runtime import RequestError, Runtime, test_dict
@@ -134,6 +136,15 @@ class ZeroRequest(BaseModel):
     force: bool = Field(
         False, description="펌프가 멈춘 것을 직접 확인했다(유량·차압 확인을 넘긴다)"
     )
+
+
+class ModuleScan(BaseModel):
+    full: bool = Field(False, description="true면 247번까지(1분쯤), 아니면 16번까지")
+
+
+class ModuleNumber(BaseModel):
+    current: int = Field(ge=1, le=247, description="지금 번호")
+    new: int = Field(ge=1, le=247, description="바꿀 번호")
 
 
 class CurrentCalibration(BaseModel):
@@ -715,6 +726,35 @@ def create_app(
     )
     def diagnostics() -> dict[str, Any]:
         return rt.diagnostics()
+
+    def _refuse_module_work(what: str) -> None:
+        # 통신선을 함께 쓰므로 측정이 늦어진다: 기록 중이거나 펌프를 감시하는 동안은 하지 않는다
+        _refuse_during_test(what)
+        if _pump_active():
+            raise ApiError(409, f"펌프가 켜져 있는 동안에는 {what} 수 없습니다.", "pump_on")
+
+    @app.get("/api/modules/scan", summary="모듈 찾기의 진행과 마지막 결과", tags=["설정"])
+    def modules_scan_status() -> dict[str, Any]:
+        return rt.modules.status()
+
+    @app.post("/api/modules/scan", summary="연결된 변환 모듈 찾기 시작", tags=["설정"])
+    def modules_scan(body: ModuleScan | None = None) -> dict[str, Any]:
+        _refuse_module_work("모듈을 찾을")
+        rt.modules.start(FULL_LAST if body and body.full else QUICK_LAST)
+        return rt.modules.status()
+
+    @app.post("/api/modules/number", summary="모듈 번호 바꾸기 (본체 화면에서만)", tags=["설정"])
+    def modules_number(body: ModuleNumber, request: Request) -> dict[str, Any]:
+        _local_only(request, "모듈 번호 바꾸기는")
+        _need_unlock(request)
+        _refuse_module_work("모듈 번호를 바꿀")
+        if body.current == body.new:
+            raise ApiError(422, "지금 번호와 같습니다.", "invalid")
+        try:
+            rt.modules.change_number(body.current, body.new)
+        except DriverError as exc:
+            raise ApiError(409, f"{exc}.", "module") from exc
+        return {"current": body.current, "new": body.new}
 
     # --- 망 연결(이더넷·와이파이) ------------------------------------------------
 

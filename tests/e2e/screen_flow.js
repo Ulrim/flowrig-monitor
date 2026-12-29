@@ -352,6 +352,11 @@ async function settingsTour(page) {
   // 타이머가 쌓이지 않는지: 칸을 여러 번 드나든 뒤 통신 점검 요청이 1초에 한 번꼴인지 센다
   for (let i = 0; i < 4; i++) { await page.settings("설치·점검", "통신 점검"); await page.settings("경보 기준", null); }
   await page.settings("설치·점검", "통신 점검");
+  await page.tapText("모듈 찾기·진단", ".spane");
+  await page.waitForFunction(() => document.querySelectorAll(".finding").length > 0, null, { timeout: 20000 });
+  await audit(page, "설정 통신 점검 모듈 찾기");
+  check(/번/.test(await page.locator(".finder table").innerText()), "모듈 찾기 표가 비어 있음");
+  await page.tapText("지금 값", ".spane");
   let calls = 0;
   const count = (r) => { if (r.url().endsWith("/api/diagnostics")) calls++; };
   page.on("request", count);
