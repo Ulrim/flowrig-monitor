@@ -603,7 +603,10 @@ def test_version_is_the_same_everywhere():
     assert f"## {__version__}" in ALL_DOCS["CHANGELOG.md"]
     assert f"| 프로그램 버전 | {__version__} " in MANUAL
     assert f"버전 {__version__}" in README
-    assert f"--branch v{__version__} " in OPS and f"--branch v{__version__} " in README
+    assert f"--branch v{__version__} " in OPS
+    # 출시 태그를 붙이기 전에도 그대로 따라 할 수 있는 받는 명령
+    clone = "\ngit clone https://github.com/ulrim/flowrig-monitor.git\n"
+    assert clone in OPS and clone in README
 
 
 def test_third_party_notice_covers_every_pinned_package():

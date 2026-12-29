@@ -24,7 +24,7 @@
 Raspberry Pi OS (Legacy, 64-bit) Bookworm 데스크톱 판에서:
 
 ```bash
-git clone --branch v1.0.0 https://github.com/ulrim/flowrig-monitor.git
+git clone https://github.com/ulrim/flowrig-monitor.git
 cd flowrig-monitor
 sudo ./deploy/install.sh
 sudo reboot
