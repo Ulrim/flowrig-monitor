@@ -3,12 +3,15 @@
 import os
 import sys
 import threading
+import time
+from types import SimpleNamespace
 
 import pytest
+from pymodbus.exceptions import ModbusIOException
 
 from flowrig.config import ModbusAiConfig, SerialConfig
 from flowrig.drivers.base import DriverError
-from flowrig.drivers.modbus_ai import ModbusAnalogInput, resolve_port
+from flowrig.drivers.modbus_ai import UNIT_GAP_S, ModbusAnalogInput, resolve_port
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="pty가 필요하다")
 
@@ -153,3 +156,34 @@ def test_auto_port_finds_converter_plugged_in_later(modules, monkeypatch):
         assert d.read_raw(1) == 0x7EEE and d.port == modules.port
     finally:
         d.close()
+
+
+def test_line_is_quiet_before_calling_another_module():
+    """한 선에 모듈이 여럿이면 다른 모듈을 부르기 전에 사이를 띄운다(대답이 없던 뒤에도)."""
+    calls = []  # (모듈 번호, 부른 시각, 끝난 시각)
+
+    class Client:
+        connected = False
+
+        def connect(self):
+            self.connected = True
+            return True
+
+        def read_input_registers(self, address, *, count=1, device_id=1):
+            start = time.monotonic()
+            time.sleep(0.002)
+            calls.append((device_id, start, time.monotonic()))
+            if device_id == 2:
+                raise ModbusIOException("대답 없음")
+            return SimpleNamespace(isError=lambda: False, registers=[31000])
+
+    config = SerialConfig(port="/dev/ttyUSB9")
+    driver = ModbusAnalogInput(config, ModbusAiConfig(), lambda serial: Client())
+    driver.read_raw(1)
+    driver.read_raw(1)
+    with pytest.raises(DriverError):
+        driver.read_raw(2)
+    driver.read_raw(3)
+    gaps = [b[1] - a[2] for a, b in zip(calls, calls[1:], strict=False)]
+    assert gaps[0] < UNIT_GAP_S / 2  # 같은 모듈을 이어 읽을 때는 늦추지 않는다
+    assert gaps[1] >= UNIT_GAP_S * 0.95 and gaps[2] >= UNIT_GAP_S * 0.95

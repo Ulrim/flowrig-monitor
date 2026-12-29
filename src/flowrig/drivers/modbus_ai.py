@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,11 @@ from flowrig.config import ModbusAiConfig, SerialConfig
 from flowrig.drivers.base import AnalogInputDriver, DriverError
 
 log = logging.getLogger(__name__)
+
+# 다른 모듈을 부르기 전에 통신선을 비워 두는 시간. 한 선에 여러 모듈이 있으면 모두가 서로의 말을
+# 듣는데, 앞 모듈의 대답 바로 뒤에 부르면 두 말이 한 덩어리로 들려 대답하지 않는 모듈이 있다.
+# 규격(Modbus RTU)은 3.5글자(9600 bps에서 약 4 ms)이고, USB 변환기의 지연을 생각해 넉넉히 둔다
+UNIT_GAP_S = 0.02
 
 
 def find_ports() -> list[str]:
@@ -73,6 +79,8 @@ class ModbusAnalogInput(AnalogInputDriver):
         self._read: Any = None
         self._unit_kw = "slave"
         self.port: str | None = None  # 지금 쓰는 포트 (아직 못 찾았으면 None)
+        self._last_unit: int | None = None  # 마지막으로 부른 모듈과 그 통신이 끝난 시각
+        self._last_end = 0.0
 
     def _ensure_connected(self) -> None:
         if self._client is not None and self._client.connected:
@@ -107,8 +115,17 @@ class ModbusAnalogInput(AnalogInputDriver):
                 log.debug("포트를 닫는 중 오류", exc_info=True)
         self._client = None
 
+    def _wait_quiet(self, unit_id: int) -> None:
+        """부르는 모듈이 바뀔 때만 통신선이 조용해지기를 기다린다."""
+        if self._last_unit not in (None, unit_id):
+            left = self._last_end + UNIT_GAP_S - time.monotonic()
+            if left > 0:
+                time.sleep(left)
+        self._last_unit = unit_id
+
     def read_raw(self, unit_id: int) -> int:
         self._ensure_connected()
+        self._wait_quiet(unit_id)
         try:
             rr = self._read(
                 self._ai.register_address, count=self._ai.count, **{self._unit_kw: unit_id}
@@ -118,6 +135,8 @@ class ModbusAnalogInput(AnalogInputDriver):
         except OSError as exc:  # USB 컨버터가 빠진 경우 등: 다음 읽기에서 다시 연다
             self._drop()
             raise DriverError(f"통신 포트 오류: {exc}") from exc
+        finally:
+            self._last_end = time.monotonic()
         if rr.isError():
             raise DriverError(f"국번 {unit_id} 모듈이 오류를 돌려주었습니다: {rr}")
         if not rr.registers:
