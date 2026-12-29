@@ -13,7 +13,7 @@
     { id: "connect", label: "연결", items: ["wifi", "cloud", "lan"], desc: "와이파이, 인터넷 저장, 다른 기기에서 보기" },
     { id: "time", label: "날짜·시각", pane: "time" },
     { id: "system", label: "시스템", items: ["info", "power", "backup", "update", "lock", "help"], desc: "장치 정보, 끄기, 백업, 업데이트, 잠금, 도움말" },
-    { id: "install", label: "설치·점검", items: ["setup", "ranges", "zero", "temp", "comm", "current", "faults", "pumpset"], desc: "장치를 처음 설치하거나 센서를 바꿨을 때 쓰는 곳입니다. 평소에는 건드리지 않습니다." },
+    { id: "install", label: "설치·점검", items: ["setup", "sensorlist", "zero", "temp", "comm", "current", "faults", "pumpset"], desc: "장치를 처음 설치하거나 센서를 바꿨을 때 쓰는 곳입니다. 평소에는 건드리지 않습니다." },
   ];
   const sections = () => SECTIONS.filter((s) => !s.when || s.when());
   const PANES = (FR.PANES = {}); // id → { title, desc, build(ctx) }

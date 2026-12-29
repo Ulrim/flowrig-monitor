@@ -31,6 +31,7 @@ from flowrig.config import (
     install_level_changes,
     parse_config,
     pump_guard_changes,
+    remove_sensor,
 )
 from flowrig.drivers.base import DriverError
 from flowrig.exporting import (
@@ -156,11 +157,23 @@ class ExtraSensorBody(BaseModel):
 
 
 class ModuleAssign(BaseModel):
-    unit_id: int = Field(ge=1, le=247, description="모듈 번호")
+    unit_id: int | None = Field(
+        None, ge=1, le=247, description="모듈 번호. 비우면 DS18B20으로 읽는 수온"
+    )
     key: str | None = Field(None, max_length=8, description="PT1 | PT2 | FT1 | CT1 | TT1 | TT2")
     extra: ExtraSensorBody | None = Field(
         None, description="직접 적은 센서. key와 함께 쓰지 않는다"
     )
+    min: float | None = Field(None, description="key의 센서가 4 mA일 때의 값")
+    max: float | None = Field(None, description="key의 센서가 20 mA일 때의 값")
+    moved_from: int | None = Field(
+        None, ge=1, le=247, description="직접 적은 센서가 지금까지 쓰던 번호(번호를 바꿀 때)"
+    )
+
+
+class SensorRemove(BaseModel):
+    key: str | None = Field(None, max_length=8, description="PT1 | PT2 | FT1 | TT1 | TT2")
+    unit_id: int | None = Field(None, ge=1, le=247, description="직접 적은 센서의 모듈 번호")
 
 
 class CurrentCalibration(BaseModel):
@@ -777,9 +790,27 @@ def create_app(
         _refuse_module_work("센서를 정할")
         if body.key is not None and body.extra is not None:
             raise ApiError(422, "센서는 하나만 고르세요.", "invalid")
+        if (body.min is None) != (body.max is None):
+            raise ApiError(422, "4 mA와 20 mA일 때의 값을 함께 적으세요.", "invalid")
         extra = body.extra.model_dump() if body.extra else None
+        limits = None if body.min is None else (body.min, body.max)
+        return _save_sensors(
+            request,
+            lambda c: assign_module(c, body.unit_id, body.key, extra, limits, body.moved_from),
+        )
+
+    @app.post("/api/modules/remove", summary="센서 빼기", tags=["설정"])
+    def modules_remove(body: SensorRemove, request: Request) -> dict[str, Any]:
+        _refuse_module_work("센서를 뺄")
+        if (body.key is None) == (body.unit_id is None):
+            raise ApiError(422, "뺄 센서를 하나만 고르세요.", "invalid")
+        if body.key is not None:
+            return _save_sensors(request, lambda c: remove_sensor(c, body.key))
+        return _save_sensors(request, lambda c: assign_module(c, body.unit_id))
+
+    def _save_sensors(request: Request, change: Callable[[Config], Config]) -> dict[str, Any]:
         try:
-            new = assign_module(rt.file_config, body.unit_id, body.key, extra)
+            new = change(rt.file_config)
         except ConfigError as exc:
             reasons = [line.strip(" -") for line in str(exc).splitlines()[1:]] or [str(exc)]
             raise ApiError(422, reasons, "invalid") from exc
@@ -1149,5 +1180,5 @@ def create_app(
 def _check_channel(channel: str, config: Config) -> None:
     if channel not in CHANNEL_KEYS:
         raise ApiError(400, f"채널은 {', '.join(CHANNEL_KEYS)} 중 하나여야 합니다", "bad_channel")
-    if channel not in config.channels:
+    if channel not in config.channel_keys:
         raise ApiError(400, f"{channel} 채널은 설정에 없어 쓰지 않습니다", "bad_channel")

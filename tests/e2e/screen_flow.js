@@ -333,7 +333,7 @@ async function alarmFlow(page, faulty) {
 const SECTIONS = [
   ["경보 기준", null], ["화면", null], ["연결", "와이파이·랜선"], ["연결", "인터넷 저장"], ["연결", "다른 기기에서 보기"], ["날짜·시각", null],
   ["시스템", "장치 정보"], ["시스템", "끄기·다시 시작"], ["시스템", "백업·내보내기"], ["시스템", "프로그램 업데이트"], ["시스템", "설정 잠금"], ["시스템", "도움말"],
-  ["설치·점검", "처음 설정"], ["설치·점검", "센서 범위"], ["설치·점검", "영점 맞춤"], ["설치·점검", "수온 센서 지정"], ["설치·점검", "통신 점검"], ["설치·점검", "전류 보정"], ["설치·점검", "고장 판정 기준"],
+  ["설치·점검", "처음 설정"], ["설치·점검", "센서"], ["설치·점검", "영점 맞춤"], ["설치·점검", "수온 센서 지정"], ["설치·점검", "통신 점검"], ["설치·점검", "전류 보정"], ["설치·점검", "고장 판정 기준"],
 ];
 async function settingsTour(page) {
   await page.tap1(".tab[data-page=settings]");
@@ -349,6 +349,24 @@ async function settingsTour(page) {
     await audit(page, `설정 ${section}${tile ? " " + tile : ""}`);
     check(!/불러오지 못했습니다/.test(await page.locator(".spane").innerText()), `설정 ${tile || section} 화면을 불러오지 못함`);
   }
+  // 센서 빼기와 다시 추가하기
+  await page.settings("설치·점검", "센서");
+  await page.waitForSelector(".mod.add");
+  const count0 = await page.locator(".sensors .mod").count();
+  await page.locator(".sensors .mod", { hasText: "수온 (저수조)" }).click();
+  await audit(page, "센서 고치기");
+  await page.tapText("이 센서 빼기", ".picker");
+  await page.locator("#overlay .btn.danger, #overlay .btn", { hasText: /^빼기$/ }).tap();
+  await page.waitForFunction((n) => document.querySelectorAll(".sensors .mod").length === n - 1, count0);
+  await page.locator(".mod.add").click();
+  await audit(page, "추가할 센서 고르기");
+  await page.tapText("수온 (저수조)", ".picker");
+  await page.waitForFunction(() => /모듈 없이/.test(document.querySelector(".picker").innerText));
+  await audit(page, "추가할 모듈 고르기");
+  await page.locator(".picker .opt", { hasText: "모듈 없이" }).tap();
+  await page.waitForFunction(() => /수온 센서 지정/.test(document.querySelector(".spane").innerText));
+  await page.settings("설치·점검", "센서");
+  await page.waitForFunction((n) => document.querySelectorAll(".sensors .mod").length === n, count0);
   // 타이머가 쌓이지 않는지: 칸을 여러 번 드나든 뒤 통신 점검 요청이 1초에 한 번꼴인지 센다
   for (let i = 0; i < 4; i++) { await page.settings("설치·점검", "통신 점검"); await page.settings("경보 기준", null); }
   await page.settings("설치·점검", "통신 점검");
@@ -662,6 +680,8 @@ async function wideFlow(browser) {
     ["연결 끊김", () => disconnectFlow(browser)],
   ];
   const only = process.env.ONLY ? process.env.ONLY.split(",") : null; // 일부만 돌릴 때: ONLY=키보드,시험
+  const unknown = (only || []).filter((name) => !steps.some(([n]) => n === name));
+  if (unknown.length) { console.log(`ONLY에 없는 점검 이름: ${unknown.join(", ")}`); process.exit(1); } // 아무것도 안 돌리고 통과하지 않게
   for (const [name, run] of steps) {
     if (only && !only.includes(name)) continue;
     const before = problems.length;

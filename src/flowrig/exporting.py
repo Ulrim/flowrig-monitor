@@ -172,6 +172,9 @@ def summary_rows(rt: Runtime, test_id: int) -> list[list[Any]]:
                 text(stats.get("max")),
             ]
         )
+    for e in summary.get("extras") or []:  # 직접 입력한 센서. 단위는 이름에 들어 있다
+        cells = (_num(e[k], 3) for k in ("avg", "min", "max"))
+        rows.append([safe_cell(e["label"]), "", *cells])
     rows.append(["적산 유량", "L", _num(summary.get("total_l"), 2)])
     alarms = list(reversed(storage.list_test_alarms(test_id, limit=1000)))
     rows += [[], ["경보 내역"]]

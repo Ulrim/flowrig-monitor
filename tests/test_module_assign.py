@@ -56,9 +56,9 @@ def test_own_sensor_on_a_used_number_moves_the_old_one(cfg3):
     assert units(assign_module(cfg3, 2, extra=LEVEL)) == {"PT1": 1, "PT2": 4, "FT1": 3, "수위": 2}
 
 
-def test_needed_sensor_cannot_be_dropped(cfg3):
-    with pytest.raises(ConfigError, match="꼭 있어야"):
-        assign_module(cfg3, 3)
+def test_bad_choices_are_refused(cfg3):
+    with pytest.raises(ConfigError, match="모듈 번호"):
+        assign_module(cfg3, None, "PT1")
     with pytest.raises(ConfigError, match="max"):
         assign_module(cfg3, 5, extra={**LEVEL, "max": 0})
     with pytest.raises(ConfigError, match="모르는"):
@@ -100,8 +100,8 @@ def test_assigning_on_screen_applies_at_once(local):  # noqa: F811
     assert row()["name"] == "수위" and row()["value"] == pytest.approx(100, abs=1)
     r = local.post("/api/modules/assign", json={"unit_id": 8, "key": "PT1"})
     assert r.json()["config"]["channels"]["PT1"]["unit_id"] == 8
-    bad = local.post("/api/modules/assign", json={"unit_id": 8})
-    assert bad.status_code == 422 and "꼭 있어야" in bad.text
+    gone = local.post("/api/modules/assign", json={"unit_id": 8})
+    assert gone.json()["config"]["unused_sensors"] == ["PT1"]
     both = local.post("/api/modules/assign", json={"unit_id": 9, "key": "PT1", "extra": LEVEL})
     assert both.status_code == 422
 

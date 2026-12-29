@@ -4,6 +4,7 @@
   "use strict";
   const FR = window.FR, h = FR.h, state = FR.state, api = FR.api, PANES = FR.PANES, QUANT = FR.QUANT;
   const CH_KEYS = ["PT1", "PT2", "FT1", "CT1"];
+  const usedCh = (cfg) => CH_KEYS.filter((k) => cfg.channels[k] && !(cfg.unused_sensors || []).includes(k));
   const unitText = (u) => FR.UNIT_TEXT[u] || u;
   const testRunning = () => !!(state.live && state.live.test);
 
@@ -24,7 +25,7 @@
     async build(ctx) {
       const cfg = await api.get("/api/config");
       if (!ctx.alive()) return;
-      const keys = CH_KEYS.filter((k) => cfg.channels[k]);
+      const keys = usedCh(cfg);
       const d = FR.makeDraft(ctx, cfg, {
         ask: "센서 범위를 저장할까요?",
         read: (c) => Object.fromEntries(keys.map((k) => [k, { min: c.channels[k].min, max: c.channels[k].max }])),
@@ -224,8 +225,9 @@
       try {
         const cfg = await api.get("/api/config");
         const extra = (cfg.extra_sensors || []).find((e) => e.unit_id === n);
-        const at = Object.fromEntries([...CH_KEYS.filter((k) => cfg.channels[k]).map((k) => [k, cfg.channels[k].unit_id]), ...["TT1", "TT2"].map((k) => [k, cfg.temperature[k].module ? cfg.temperature[k].module.unit_id : null])]);
-        const names = Object.fromEntries([...CH_KEYS.filter((k) => cfg.channels[k]).map((k) => [k, cfg.channels[k].name]), ...["TT1", "TT2"].map((k) => [k, cfg.temperature[k].name])]);
+        const off = cfg.unused_sensors || [], all = CH_KEYS.filter((k) => cfg.channels[k]);
+        const at = Object.fromEntries([...all.map((k) => [k, cfg.channels[k].unit_id]), ...["TT1", "TT2"].map((k) => [k, cfg.temperature[k].module ? cfg.temperature[k].module.unit_id : null])].map(([k, n]) => [k, off.includes(k) ? null : n]));
+        const names = Object.fromEntries([...all.map((k) => [k, cfg.channels[k].name]), ...["TT1", "TT2"].map((k) => [k, cfg.temperature[k].name])]);
         const body = await new Promise((resolve) => {
           let close = null;
           const done = (v) => { close(); resolve(v); };
@@ -395,6 +397,7 @@
           h("td", {}, h("span", { class: "badge " + (c.state === "ok" ? "ok" : "bad") }, c.state === "ok" ? "정상" : FR.STATE_TEXT[c.state])),
           h("td", { class: "left muted" }, HINT[c.state] || "")));
         for (const [k, key, name] of [["TT1", "temp_in_c", "수온 (필터 입구)"], ["TT2", "temp_tank_c", "수온 (저수조)"]]) {
+          if (!FR.has(key)) continue;
           const ok = live.values[key] !== null;
           rows.push(h("tr", {}, h("td", {}, `${k} ${name}`), h("td", {}, `${FR.qtext(key, live.values[key])} ℃`), h("td", {}, "-"),
             h("td", {}, h("span", { class: "badge " + (ok ? "ok" : "bad") }, ok ? "정상" : "응답 없음")),
@@ -412,14 +415,14 @@
       const cfg = await api.get("/api/config");
       if (!ctx.alive()) return;
       const st = state.settings;
-      if (!cfg.channels[st.cal.channel]) st.cal = { channel: CH_KEYS.find((k) => cfg.channels[k]), m4: null, m20: null };
+      if (!cfg.channels[st.cal.channel]) st.cal = { channel: usedCh(cfg)[0], m4: null, m20: null };
       const cal = st.cal;
       const ch = cfg.channels[cal.channel];
       const liveVal = h("span", { class: "num" }, "--");
       const stable = h("span", { class: "badge" }, "");
       let lastMeasure = null;
       const dirty = () => cal.m4 !== null || cal.m20 !== null;
-      const seg = h("div", { class: "seg" }, CH_KEYS.filter((k) => cfg.channels[k]).map((k) => h("button", { class: cal.channel === k ? "on" : "", onclick: async () => {
+      const seg = h("div", { class: "seg" }, usedCh(cfg).map((k) => h("button", { class: cal.channel === k ? "on" : "", onclick: async () => {
         if (k === cal.channel) return;
         if (dirty() && !(await Keyboard.confirmDialog({ message: "잡아 둔 값을 버리고 다른 센서로 바꿀까요?", ok: "바꾸기" }))) return;
         st.cal = { channel: k, m4: null, m20: null };

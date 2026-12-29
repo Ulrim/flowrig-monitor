@@ -35,7 +35,7 @@ from flowrig.convert import describe_status, from_bar
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 3  # PRAGMA user_version. 0은 판 번호를 적기 전의 첫 구조(또는 빈 파일)
+SCHEMA_VERSION = 4  # PRAGMA user_version. 0은 판 번호를 적기 전의 첫 구조(또는 빈 파일)
 
 _TESTS_TABLE = """
 CREATE TABLE {name} (
@@ -91,7 +91,7 @@ _COMMON_TABLES = (
 _SAMPLE_COLUMNS = (
     "ts", "test_id", "p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "total_l",
     "temp_in_c", "temp_tank_c", "cond_us", "ma_pt1", "ma_pt2", "ma_ft1", "ma_ct1",
-    "status", "elapsed_s", *(name for name, _ in _PUMP_COLUMNS),
+    "status", "elapsed_s", *(name for name, _ in _PUMP_COLUMNS), "extra_json",
 )  # fmt: skip
 _INSERT_SAMPLE = (
     f"INSERT INTO samples ({', '.join(_SAMPLE_COLUMNS)}) "
@@ -398,6 +398,9 @@ class Storage:
                     db.execute(f"ALTER TABLE samples ADD COLUMN {name} {kind}")
             if "pump_json" not in {r[1] for r in db.execute("PRAGMA table_info(tests)")}:
                 db.execute("ALTER TABLE tests ADD COLUMN pump_json TEXT")
+            # 4판: 직접 입력한 센서의 값 {"수위(cm)": 111.0}. 그런 센서가 없으면 NULL
+            if "extra_json" not in columns:
+                db.execute("ALTER TABLE samples ADD COLUMN extra_json TEXT")
             for statement in _COMMON_TABLES:
                 db.execute(statement)
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -570,6 +573,10 @@ class Storage:
     def _sample_row(sample: Sample, test_id: int | None, elapsed_s: float | None) -> tuple:
         ch = sample.channels
         pump = sample.pump
+
+        def ma(key: str) -> float | None:
+            return ch[key].ma if key in ch else None  # 추가하지 않은 센서는 빈 값
+
         return (
             to_iso(sample.ts),
             test_id,
@@ -581,16 +588,17 @@ class Storage:
             sample.temp_in_c,
             sample.temp_tank_c,
             sample.cond_us,
-            ch["PT1"].ma,
-            ch["PT2"].ma,
-            ch["FT1"].ma,
-            ch["CT1"].ma if "CT1" in ch else None,
+            ma("PT1"),
+            ma("PT2"),
+            ma("FT1"),
+            ma("CT1"),
             sample.status,
             elapsed_s if test_id is not None else None,
             None if pump is None or pump.on is None else int(pump.on),
             None if pump is None else pump.power_w,
             None if pump is None else pump.current_a,
             None if pump is None else pump.voltage_v,
+            json.dumps(sample.extras, ensure_ascii=False) if sample.extras else None,
         )
 
     def insert_sample(
@@ -911,7 +919,20 @@ class Storage:
         }
         for f in SUMMARY_FIELDS:
             summary[f] = {k: row[f"{f}_{k}"] for k in ("avg", "min", "max")}
+        if extras := self._extra_stats(test_id):
+            summary["extras"] = extras
         return summary
+
+    def _extra_stats(self, test_id: int) -> list[dict[str, Any]]:
+        """직접 입력한 센서마다 이름과 평균·최소·최대. 처음 기록된 차례로 준다."""
+        rows = self._read(
+            "SELECT j.key AS label, AVG(j.value) AS avg, MIN(j.value) AS min, MAX(j.value) AS max "
+            "FROM samples AS s, json_each(s.extra_json) AS j "
+            "WHERE s.test_id = ? AND s.extra_json IS NOT NULL "
+            "GROUP BY j.key ORDER BY MIN(s.rowid), MIN(j.id)",
+            (test_id,),
+        )
+        return [dict(r) for r in rows]
 
     def stop_test(
         self, test_id: int, status: str = DONE, extra: dict[str, Any] | None = None
@@ -1078,6 +1099,7 @@ class Storage:
             (test_id,),
         )
         pump_columns = _CSV_PUMP if has_pump else ()
+        extras = [r["label"] for r in self._extra_stats(test_id)]  # 직접 입력한 센서는 맨 뒤에
         out = io.StringIO()
         writer = csv.writer(out, lineterminator="\r\n")
 
@@ -1088,7 +1110,8 @@ class Storage:
             return text
 
         header = [t.format(p=p_label) for t in CSV_HEADER if has_cond or not t.startswith("전도도")]
-        writer.writerow([*header, *(title for title, _, _ in pump_columns)])
+        titles = ("'" + t if t.startswith(("=", "+", "-", "@")) else t for t in extras)
+        writer.writerow([*header, *(title for title, _, _ in pump_columns), *titles])
         yield take()
         pending = 0
         for row in self.iter_samples(test_id=test_id):
@@ -1105,6 +1128,7 @@ class Storage:
             elapsed = row["elapsed_s"]
             if elapsed is None:  # 옛 기록
                 elapsed = (ts - started).total_seconds()
+            more = json.loads(row["extra_json"]) if extras and row["extra_json"] else {}
             writer.writerow(
                 [
                     f"{ts:%Y-%m-%d %H:%M:%S}",
@@ -1112,6 +1136,7 @@ class Storage:
                     *values,
                     describe_status(row["status"]),
                     *(_pump_cell(row, col, digits) for _, col, digits in pump_columns),
+                    *("" if more.get(k) is None else f"{more[k]:.3f}" for k in extras),
                 ]
             )
             pending += 1

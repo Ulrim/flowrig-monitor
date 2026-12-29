@@ -143,6 +143,6 @@ def status_bits(channels: dict[str, ChannelReading], temps: dict[str, float | No
         if shift is not None:
             bits |= 1 << (shift + i)
     for j, key in enumerate(TEMPERATURE_KEYS):
-        if temps[key] is None:
+        if key in temps and temps[key] is None:
             bits |= 1 << (_TEMP_SHIFT + j)
     return bits

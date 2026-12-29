@@ -75,6 +75,8 @@ class Sample:
     # 경과 시간·최근 몇 초 같은 계산에는 이 값을 쓴다
     mono: float | None = None
     pump: PumpReading | None = None
+    # 직접 입력한 센서의 값: {"수위(cm)": 111.0}. 못 읽었으면 None, 그런 센서가 없으면 빈 묶음
+    extras: dict[str, float | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -120,7 +122,8 @@ class TemperaturePoller:
         self._thread: threading.Thread | None = None
 
     def poll_once(self) -> None:
-        for key, sensor in self._cfg.temperature.items():
+        for key in self._cfg.temperature_keys:
+            sensor = self._cfg.temperature[key]
             if sensor.module is not None:
                 continue  # 변환 모듈로 읽는 수온은 수집부가 put()으로 넣는다
             state = self._state[key]
@@ -197,6 +200,7 @@ class Collector:
         # 안 쓰는 채널은 0으로 남는다
         self.stats = {key: ModuleStats() for key in (*CHANNEL_KEYS, *TEMPERATURE_KEYS)}
         self.extra_readings: dict[int, ChannelReading] = {}  # 직접 적은 센서: 모듈 번호 → 마지막 값
+        self._extra_at: dict[int, float] = {}  # 모듈 번호 → 마지막으로 읽은 시각
         self._extra_next = 0
         self.temp_readings: dict[str, ChannelReading] = {}  # 변환 모듈로 읽은 수온의 마지막 상태
         self._subscribers: list[Callable[[Sample], None]] = []
@@ -285,6 +289,19 @@ class Collector:
             self.extra_readings[extra.unit_id] = convert_channel(
                 raw, ch, self.config.modbus_ai, self.config.alarms
             )
+            self._extra_at[extra.unit_id] = self.clock()
+
+    def _extra_values(self) -> dict[str, float | None]:
+        """기록할 값. 대답 없는 센서가 있으면 돌아가며 읽으므로, 오래된 값은 빈 값으로 본다."""
+        now, out = self.clock(), {}
+        for extra in self.config.extra_sensors:
+            reading = self.extra_readings.get(extra.unit_id)
+            fresh = now - self._extra_at.get(extra.unit_id, -TEMP_FRESH_S * 2) <= TEMP_FRESH_S
+            value = reading.value if reading is not None and fresh else None
+            # 이름과 단위가 같은 센서가 또 있으면 모듈 번호를 붙여 가른다
+            label = extra.label if extra.label not in out else f"{extra.label} {extra.unit_id}번"
+            out[label] = None if value is None else round(value, 4)
+        return out
 
     def _read_unit(self, key: str, unit_id: int, times: int, deadline: float) -> float | None:
         st = self.stats[key]
@@ -329,7 +346,7 @@ class Collector:
         self._read_extras(began + budget)
 
         def pressure(key: str) -> float | None:
-            value = readings[key].value
+            value = readings[key].value if key in readings else None
             return None if value is None else to_bar(value, cfg.channels[key].unit)
 
         # 유량·전도도는 음수가 있을 수 없다. 0 근처는 0으로 본다(전류 값은 그대로 둔다)
@@ -339,8 +356,9 @@ class Collector:
             if r is not None and r.value is not None:
                 readings[key] = replace(r, value=cut_low(r.value, cut))
 
-        temps = {key: self.temps.latest(key) for key in TEMPERATURE_KEYS}
-        flow = readings["FT1"].value
+        # 쓰는 수온만 상태에 넣는다. 추가하지 않은 센서는 빈 값이고 이상도 아니다
+        temps = {key: self.temps.latest(key) for key in cfg.temperature_keys}
+        flow = readings["FT1"].value if "FT1" in readings else None
         with self._total_lock:
             dt = None if self._last_mono is None else began - self._last_mono
             if self._pending_total is not None:
@@ -370,13 +388,14 @@ class Collector:
             dp_bar=differential(p_in, p_out),
             flow_lpm=flow,
             cond_us=readings["CT1"].value if "CT1" in readings else None,
-            temp_in_c=temps["TT1"],
-            temp_tank_c=temps["TT2"],
+            temp_in_c=temps.get("TT1"),
+            temp_tank_c=temps.get("TT2"),
             total_l=total_l,
             total_epoch=total_epoch,
             status=status_bits(readings, temps),
             mono=began,
             pump=None if self.pump_reading is None else self.pump_reading(),
+            extras=self._extra_values(),
         )
 
     def _publish(self, sample: Sample) -> None:

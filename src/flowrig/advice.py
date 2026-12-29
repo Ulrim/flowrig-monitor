@@ -66,6 +66,9 @@ _FIXED = {
 }
 
 
+_REMOVE_HINT = "쓰지 않는 센서면 설정 > 설치·점검 > 센서에서 빼세요."
+
+
 def alarm_advice(code: str, config: Config | None = None) -> str | None:
     """경보 코드에 맞는 조치 안내. 모르는 코드면 None."""
     if code in _FIXED:
@@ -81,10 +84,13 @@ def alarm_advice(code: str, config: Config | None = None) -> str | None:
                 f"{sensor.module.unit_id}번 변환 모듈과 유량계의 출력 2(수온, 4~20 mA) 설정·배선을 "
                 "확인하세요. 설정 > 설치·점검 > 통신 점검에서 볼 수 있습니다."
             )
-        return "수온 센서의 배선(3가닥)이 빠지지 않았는지 확인하세요."
+        return "수온 센서의 배선(3가닥)이 빠지지 않았는지 확인하세요. " + _REMOVE_HINT
     if code.startswith("COMM_"):
         key = code[len("COMM_") :]
         ch = config.channels.get(key) if config is not None else None
         which = f"{ch.unit_id}번 변환 모듈" if ch is not None else "변환 모듈"
-        return f"{which}의 전원과 통신선, 본체에 꽂은 USB 통신 변환기가 빠지지 않았는지 확인하세요."
+        return (
+            f"{which}의 전원과 통신선, 본체에 꽂은 USB 통신 변환기가 빠지지 않았는지 확인하세요. "
+            + _REMOVE_HINT
+        )
     return None

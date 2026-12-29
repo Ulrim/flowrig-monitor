@@ -193,6 +193,11 @@
     total_l: { name: "적산 유량", short: "적산", unit: () => "L", digits: () => 1, conv: same },
   });
   FR.qtext = (key, raw) => FR.fmt(QUANT[key].conv(raw), QUANT[key].digits());
+  FR.autoFmt = (v) => FR.fmt(v, v === null || v === undefined ? 0 : Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2);
+  // 화면의 양마다 있어야 하는 센서. 추가하지 않은 센서의 양은 화면에 내지 않는다
+  const NEEDS = { p_in_bar: ["PT1"], p_out_bar: ["PT2"], dp_bar: ["PT1", "PT2"], flow_lpm: ["FT1"], total_l: ["FT1"], temp_in_c: ["TT1"], temp_tank_c: ["TT2"] };
+  FR.has = (key) => (key === "cond_us" ? FR.hasCond() : !(state.live && state.live.unused_sensors || []).some((k) => NEEDS[key].includes(k)));
+  FR.extras = () => (state.live && state.live.extras) || []; // 직접 입력한 센서: { name, unit, value }
   // 전도도(CT1)는 설정에 있을 때만 보인다
   FR.hasCond = () => !!(state.live && state.live.channels && state.live.channels.CT1);
   FR.STATE_TEXT = { wire_break: "센서 단선", over_range: "범위 초과", no_response: "응답 없음", ok: "" };
@@ -218,8 +223,8 @@
     if (!live || !live.channels) return 0;
     let n = Object.values(live.channels).filter((c) => c.state !== "ok").length;
     const v = live.values || {};
-    if (v.temp_in_c === null) n++;
-    if (v.temp_tank_c === null) n++;
+    for (const k of ["temp_in_c", "temp_tank_c"]) if (FR.has(k) && v[k] === null) n++;
+    n += FR.extras().filter((e) => e.value === null).length;
     return n;
   };
 

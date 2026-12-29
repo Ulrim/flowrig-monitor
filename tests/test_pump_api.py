@@ -286,7 +286,7 @@ def test_version_2_file_is_upgraded_and_old_tests_read_the_same(tmp_path):
         s.set_test_pump(7, None)
         s.close()
     db = sqlite3.connect(path)
-    assert db.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 4
     db.close()
 
 

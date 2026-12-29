@@ -103,6 +103,18 @@ def hottest(sample: Sample) -> float | None:
     return max(temps) if temps else None
 
 
+def _state(sample: Sample, key: str) -> ChannelState:
+    """채널의 상태. 값이 아예 없으면 응답 없음으로 본다(모르면 멈추는 쪽)."""
+    reading = sample.channels.get(key)
+    return ChannelState.NO_RESPONSE if reading is None else reading.state
+
+
+def temp_missing(sample: Sample, cfg: Config) -> bool:
+    """추가한 수온 센서 가운데 읽지 못한 것이 있는가."""
+    values = {"TT1": sample.temp_in_c, "TT2": sample.temp_tank_c}
+    return any(values[key] is None for key in cfg.temperature_keys)
+
+
 def temp_limit(cfg: Config) -> float:
     return cfg.alarms.temp_high_c if cfg.pump.stop_temp_c is None else cfg.pump.stop_temp_c
 
@@ -142,7 +154,7 @@ class Interlocks:
         if sample is None:
             return [Trip("samples_stale")]
         p, out = cfg.pump, []
-        pt, ft = sample.channels["PT1"].state, sample.channels["FT1"].state
+        pt, ft = _state(sample, "PT1"), _state(sample, "FT1")
         if p.stop_on_pressure_sensor and pt in _BAD_PRESSURE:
             out.append(Trip("pressure_sensor"))
         if sample.p_in_bar is not None and sample.p_in_bar > p.stop_pressure_bar:
@@ -154,7 +166,7 @@ class Interlocks:
             out.append(Trip("flow_sensor"))
         elif volume_target and sample.flow_lpm is None:
             out.append(Trip("flow_uncountable"))
-        if p.stop_on_temp_sensor and None in (sample.temp_in_c, sample.temp_tank_c):
+        if p.stop_on_temp_sensor and temp_missing(sample, cfg):
             out.append(Trip("temp_sensor"))
         if p.stop_on_dp and sample.dp_bar is not None and sample.dp_bar > cfg.alarms.dp_high_bar:
             out.append(Trip("dp", sample.dp_bar, cfg.alarms.dp_high_bar))
@@ -173,9 +185,9 @@ class Interlocks:
         self._pressure.feed(at, None if p_in is None else p_in > p.stop_pressure_bar)
         self._temp.feed(at, None if hot is None else hot >= temp_limit(cfg))
         self._dp.feed(at, None if dp is None else dp > cfg.alarms.dp_high_bar)
-        self._pt.feed(at, sample.channels["PT1"].state in _BAD_PRESSURE)
-        self._ft.feed(at, sample.channels["FT1"].state in _BAD_FLOW)
-        self._tt.feed(at, None in (sample.temp_in_c, sample.temp_tank_c))
+        self._pt.feed(at, _state(sample, "PT1") in _BAD_PRESSURE)
+        self._ft.feed(at, _state(sample, "FT1") in _BAD_FLOW)
+        self._tt.feed(at, temp_missing(sample, cfg))
         self._uncount.feed(at, volume_target and sample.flow_lpm is None)
         self._last_flow = flow_present(sample, cfg)
 

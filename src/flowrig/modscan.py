@@ -28,7 +28,7 @@ PAUSE_S = 0.03  # 사이사이 수집이 통신선을 쓰게 비켜 준다
 
 def _expected(config: Config) -> dict[int, tuple[str, str]]:
     """쓰기로 한 번호 → (센서 태그, 이름). 모듈로 읽는 수온도 들어간다."""
-    out = {ch.unit_id: (key, ch.name) for key, ch in config.channels.items()}
+    out = {config.channels[k].unit_id: (k, config.channels[k].name) for k in config.channel_keys}
     for key, module in config.temperature_modules.items():
         out[module.unit_id] = (key, config.temperature[key].name)
     for extra in config.extra_sensors:
@@ -50,7 +50,8 @@ def diagnose(
     found = {m["unit_id"]: m for m in modules if m["good"]}
     broken = [m["unit_id"] for m in modules if m["broken"]]
     expected = {unit: name for unit, (_, name) in _expected(config).items()}
-    from_meter = {config.channels["FT1"].unit_id}  # 유량계의 출력에 물린 모듈
+    # 유량계의 출력에 물린 모듈
+    from_meter = {config.channels[k].unit_id for k in config.channel_keys if k == "FT1"}
     from_meter |= {m.unit_id for m in config.temperature_modules.values()}
     missing = [u for u in expected if u not in found]
     strangers = [u for u in found if u not in expected]

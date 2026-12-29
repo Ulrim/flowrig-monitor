@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from flowrig.collector import Sample
-from flowrig.config import TEMPERATURE_KEYS, Config
+from flowrig.config import Config
 from flowrig.convert import ChannelState
 from flowrig.storage import Storage, now_iso
 
@@ -78,7 +78,7 @@ def build_conditions(
     """
     a = config.alarms
     name = {k: config.channels[k].name for k in config.channel_keys}
-    tname = {k: config.temperature[k].name for k in TEMPERATURE_KEYS}
+    tname = {k: config.temperature[k].name for k in config.temperature_keys}
     out: list[Condition] = []
 
     temps = [t for t in (sample.temp_in_c, sample.temp_tank_c) if t is not None]
@@ -151,7 +151,7 @@ def build_conditions(
                 a.module_timeout_s,
             )
         )
-    for key in TEMPERATURE_KEYS:
+    for key in config.temperature_keys:
         silent = temp_silent_s[key]
         out.append(
             Condition(

@@ -68,8 +68,9 @@ def test_schema_and_pragmas(store):
         "ts", "test_id", "p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "total_l",
         "temp_in_c", "temp_tank_c", "cond_us", "ma_pt1", "ma_pt2", "ma_ft1", "ma_ct1", "status",
         "elapsed_s", "pump_on", "pump_power_w", "pump_current_a", "pump_voltage_v",
+        "extra_json",
     ]  # fmt: skip
-    assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
+    assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 4
     indexes = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
     assert {"idx_samples_ts", "idx_samples_test_row"} <= indexes
     assert "idx_samples_test" not in indexes

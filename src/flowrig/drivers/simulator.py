@@ -107,7 +107,8 @@ class Simulator:
         if any(e.unit_id == unit_id for e in self._cfg.extra_sensors):
             ai = self._cfg.modbus_ai
             return round(ai.raw_offset + 12.0 * ai.raw_per_mA)
-        key = next((k for k, ch in self._cfg.channels.items() if ch.unit_id == unit_id), None)
+        channels = self._cfg.channels
+        key = next((k for k in self._cfg.channel_keys if channels[k].unit_id == unit_id), None)
         if key is None or key in self._cfg.sim.no_response:
             raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다 (모의)")
         if self._cfg.sim.read_delay_ms:

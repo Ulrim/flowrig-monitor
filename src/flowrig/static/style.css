@@ -234,6 +234,12 @@ tbody tr { border-top: 1px solid var(--line); }
 .picker .opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .picker .opt { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; }
 .picker .opt small { font-size: 22px; color: var(--muted); font-weight: 400; }
+.mods.sensors { grid-template-rows: none; grid-auto-flow: row; grid-auto-rows: 84px; align-content: start; overflow-y: auto; }
+.mod.add, .addcard { justify-content: center; align-items: center; border: 2px dashed var(--accent); background: transparent; color: var(--accent); font-size: 26px; font-weight: 700; }
+.picker .msg + .opts { margin-top: 14px; }
+.picker .picksub { margin: 6px 0 12px; font-size: 22px; color: var(--muted); }
+.picker .opt.danger { color: #ffd0d1; }
+.picker .opt:disabled { opacity: .45; }
 .picker .opt.on { border: 3px solid var(--green); }
 /* 통신 점검 > 문제 진단 */
 .finder { flex: 1; min-height: 0; display: flex; gap: 16px; }

@@ -23,6 +23,9 @@ CHANNEL_KEYS = ("PT1", "PT2", "FT1", "CT1")
 REQUIRED_CHANNEL_KEYS = ("PT1", "PT2", "FT1")
 TEMPERATURE_KEYS = ("TT1", "TT2")
 PRESSURE_KEYS = ("PT1", "PT2")
+# 화면에서 빼고 다시 추가할 수 있는 정해진 센서(CT1은 channels에 적으면 쓰고 지우면 안 쓴다)
+OPTIONAL_SENSOR_KEYS = (*REQUIRED_CHANNEL_KEYS, *TEMPERATURE_KEYS)
+PUMP_SENSOR_KEYS = ("PT1", "FT1")  # 펌프의 자동 정지가 기대는 센서
 PRESSURE_UNITS = ("bar", "kgf/cm2", "kPa")
 
 DEFAULT_PATHS = (Path("config/config.yaml"), Path("/etc/flowrig/config.yaml"))
@@ -98,7 +101,7 @@ class TemperatureConfig(_Model):
 
 
 class ExtraSensor(_Model):
-    """정해진 센서 말고 더 단 센서. 값은 통신 점검 화면에만 보이고 기록하지 않는다."""
+    """정해진 센서 말고 더 단 센서. 측정값과 함께 저장되고 CSV·요약에 나온다."""
 
     unit_id: int = Field(ge=1, le=247)
     name: str = Field(min_length=1, max_length=20)
@@ -111,6 +114,11 @@ class ExtraSensor(_Model):
         if self.max <= self.min:
             raise ValueError("max는 min보다 커야 합니다")
         return self
+
+    @property
+    def label(self) -> str:
+        """기록과 CSV 머리글에 쓰는 이름: 수위(cm)."""
+        return f"{self.name}({self.unit})" if self.unit else self.name
 
 
 class DisplayConfig(_Model):
@@ -277,6 +285,8 @@ class Config(_Model):
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     pump: PumpConfig = Field(default_factory=PumpConfig)
     extra_sensors: list[ExtraSensor] = Field(default_factory=list, max_length=10)
+    # 추가하지 않은 센서: 읽지 않고 화면·경보에도 나오지 않는다. 범위와 보정값은 그대로 둔다
+    unused_sensors: list[Literal["PT1", "PT2", "FT1", "TT1", "TT2"]] = Field(default_factory=list)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property
@@ -286,12 +296,17 @@ class Config(_Model):
     @property
     def channel_keys(self) -> tuple[str, ...]:
         """쓰는 채널. 순서는 CHANNEL_KEYS를 따른다."""
-        return tuple(k for k in CHANNEL_KEYS if k in self.channels)
+        return tuple(k for k in CHANNEL_KEYS if k in self.channels and k not in self.unused_sensors)
+
+    @property
+    def temperature_keys(self) -> tuple[str, ...]:
+        """쓰는 수온 센서."""
+        return tuple(k for k in TEMPERATURE_KEYS if k not in self.unused_sensors)
 
     @property
     def temperature_modules(self) -> dict[str, TemperatureModule]:
         """변환 모듈로 읽는 수온(유량계 출력). 없으면 빈 묶음."""
-        return {k: t.module for k in TEMPERATURE_KEYS if (t := self.temperature[k]).module}
+        return {k: t.module for k in self.temperature_keys if (t := self.temperature[k]).module}
 
     @property
     def export_dir(self) -> Path:
@@ -316,16 +331,15 @@ class Config(_Model):
                     f"channels.{key}.unit은 {', '.join(PRESSURE_UNITS)} 중 하나여야 합니다"
                 )
         seen: dict[int, str] = {}
-        for key, ch in self.channels.items():
+        for key in self.channel_keys:
+            ch = self.channels[key]
             if ch.unit_id in seen:
                 raise ValueError(
                     f"채널 {seen[ch.unit_id]}와 {key}의 국번(unit_id)이 {ch.unit_id}로 같습니다"
                 )
             seen[ch.unit_id] = key
-        for key, sensor in self.temperature.items():
-            if sensor.module is None:
-                continue
-            unit = sensor.module.unit_id
+        for key, module in self.temperature_modules.items():
+            unit = module.unit_id
             if unit in seen:
                 raise ValueError(f"{seen[unit]}와 {key}의 모듈 번호(unit_id)가 {unit}로 같습니다")
             seen[unit] = key
@@ -336,9 +350,11 @@ class Config(_Model):
                     f"{extra.unit_id}로 같습니다"
                 )
             seen[extra.unit_id] = extra.name
-        ids = [t.w1_id for t in self.temperature.values() if t.module is None]
+        ids = [t.w1_id for k in self.temperature_keys if not (t := self.temperature[k]).module]
         if len(ids) != len(set(ids)):
             raise ValueError("수온 센서 고유번호(w1_id)가 겹칩니다")
+        if self.pump.enabled and any(k in self.unused_sensors for k in PUMP_SENSOR_KEYS):
+            raise ValueError("펌프를 쓰는 동안에는 전단 압력과 유량 센서가 있어야 합니다")
         for field in ("wire_break", "over_range", "no_response"):
             for key in getattr(self.sim, field):
                 if key not in self.channels:
@@ -383,6 +399,7 @@ PUMP_GUARD_FIELDS = (
     "channels",
     "temperature",
     "extra_sensors",
+    "unused_sensors",
     "alarms",
     "pump",
 )
@@ -437,6 +454,9 @@ def calibration_changes(old: Config, new: Config) -> list[str]:
         for key in TEMPERATURE_KEYS
         if old.temperature[key].module != new.temperature[key].module
     ]
+    if old.extra_sensors != new.extra_sensors:
+        changed.append("직접 입력한 센서")
+    changed += sorted(set(old.unused_sensors) ^ set(new.unused_sensors))
     return changed
 
 
@@ -549,52 +569,76 @@ def config_file_data(config: Config) -> dict:
             del sensor["module"]
     if not data["extra_sensors"]:
         del data["extra_sensors"]
+    if not data["unused_sensors"]:
+        del data["unused_sensors"]
     return data
 
 
 def assign_module(
-    config: Config, unit_id: int, key: str | None = None, extra: dict | None = None
+    config: Config,
+    unit_id: int | None,
+    key: str | None = None,
+    extra: dict | None = None,
+    limits: tuple[float, float] | None = None,
+    moved_from: int | None = None,
 ) -> Config:
-    """모듈 번호 하나에 어떤 센서가 달렸는지 정한 새 Config.
+    """모듈 번호 하나에 어떤 센서가 달렸는지 정한 새 Config. 추가하지 않았던 센서는 추가된다.
 
-    key는 정해진 센서(PT1·PT2·FT1·CT1·TT1·TT2), extra는 직접 적은 센서, 둘 다 없으면 쓰지 않음.
-    그 번호를 쓰던 센서는 key가 쓰던 번호로 옮긴다(서로 바뀐다).
+    key는 정해진 센서(PT1·PT2·FT1·CT1·TT1·TT2), extra는 직접 적은 센서다. 둘 다 없으면 그 번호의
+    센서를 뺀다. unit_id 없이 수온을 고르면 모듈이 아니라 DS18B20으로 읽는다. 그 번호를 쓰던
+    센서는 이 센서가 쓰던 번호로 옮긴다(서로 바뀐다).
+    limits는 4 mA·20 mA일 때의 값, moved_from은 직접 적은 센서가 지금까지 쓰던 번호.
     """
     data = config.model_dump(mode="json", by_alias=True)
-    channels, temps = data["channels"], data["temperature"]
+    channels, temps, unused = data["channels"], data["temperature"], data["unused_sensors"]
     if key is not None and key not in channels and key not in temps:
         raise ConfigError(f"모르는 센서입니다: {key}")
-    data["extra_sensors"] = [e for e in data["extra_sensors"] if e["unit_id"] != unit_id]
-    before = None
-    if key in channels:
-        before = channels[key]["unit_id"]
-    elif key is not None and temps[key]["module"]:
-        before = temps[key]["module"]["unit_id"]
+    if unit_id is None:
+        if key not in temps:
+            raise ConfigError("모듈 번호를 고르세요")
+        temps[key]["module"] = None
+        data["unused_sensors"] = [k for k in unused if k != key]
+        return parse_config(data)
 
-    for name, ch in channels.items():
-        if ch["unit_id"] != unit_id or name == key:
+    # 쓰는 센서마다 모듈 번호를 적어 둔 묶음(정해진 센서만). 안 쓰는 센서의 번호는 빈 번호다
+    slots = {k: ch for k, ch in channels.items() if k not in unused}
+    slots |= {k: t["module"] for k, t in temps.items() if t["module"] and k not in unused}
+    extras = [e for e in data["extra_sensors"] if e["unit_id"] != moved_from]
+    before = moved_from if key is None else slots[key]["unit_id"] if key in slots else None
+    for name, slot in slots.items():
+        if slot["unit_id"] != unit_id or name == key:
             continue
         if key is None and extra is None:
-            raise ConfigError(
-                f"「{ch['name']}」 센서는 꼭 있어야 합니다. "
-                "다른 번호에서 이 센서를 고르면 옮겨집니다"
-            )
-        used = {c["unit_id"] for c in channels.values()} | {unit_id}
-        used |= {t["module"]["unit_id"] for t in temps.values() if t["module"]}
-        used |= {e["unit_id"] for e in data["extra_sensors"]}
-        ch["unit_id"] = before or next(n for n in range(1, 248) if n not in used)
-    for name, t in temps.items():
-        if t["module"] and t["module"]["unit_id"] == unit_id and name != key:
-            t["module"] = {**t["module"], "unit_id": before} if before else None
+            data["unused_sensors"] = [*unused, name]
+            continue
+        used = {s["unit_id"] for s in slots.values()} | {e["unit_id"] for e in extras} | {unit_id}
+        slot["unit_id"] = before or next(n for n in range(1, 248) if n not in used)
+    for other in [e for e in extras if e["unit_id"] == unit_id]:
+        if before and before != unit_id:
+            other["unit_id"] = before
+        else:
+            extras.remove(other)
 
-    if key in channels:
-        channels[key]["unit_id"] = unit_id
-    elif key is not None:
-        limits = temps[key]["module"] or TemperatureModule().model_dump()
-        temps[key]["module"] = {**limits, "unit_id": unit_id}
+    if key is not None:
+        if key in temps:
+            temps[key]["module"] = temps[key]["module"] or TemperatureModule().model_dump()
+        target = channels[key] if key in channels else temps[key]["module"]
+        target["unit_id"] = unit_id
+        if limits is not None:
+            target["min"], target["max"] = limits
+        data["unused_sensors"] = [k for k in unused if k != key]
     elif extra is not None:
-        data["extra_sensors"].append({**extra, "unit_id": unit_id})
-        data["extra_sensors"].sort(key=lambda e: e["unit_id"])
+        extras.append({**extra, "unit_id": unit_id})
+    data["extra_sensors"] = sorted(extras, key=lambda e: e["unit_id"])
+    return parse_config(data)
+
+
+def remove_sensor(config: Config, key: str) -> Config:
+    """정해진 센서를 뺀 새 Config. 범위와 보정값은 남아 있어 다시 추가하면 그대로 쓴다."""
+    if key not in OPTIONAL_SENSOR_KEYS:
+        raise ConfigError(f"모르는 센서입니다: {key}")
+    data = config.model_dump(mode="json", by_alias=True)
+    data["unused_sensors"] = sorted({*data["unused_sensors"], key})
     return parse_config(data)
 
 

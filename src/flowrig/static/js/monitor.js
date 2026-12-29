@@ -16,36 +16,45 @@
   };
   const BIG = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c"];
   const SMALL = ["temp_tank_c", "cond_us", "total_l"];
-  const mon = { cards: {}, chart: null, head: null };
+  const TOP_MAX = 5, SIDE_MAX = 4;
+  const mon = { cards: {}, shape: "", chart: null, head: null };
+
+  // 추가한 센서만 놓는다. 직접 입력한 센서는 위의 빈자리, 그다음 오른쪽 칸에 차례로 들어간다.
+  function layoutCards() {
+    const extras = FR.extras().map((e, i) => ({ key: `extra${i}`, name: e.name }));
+    const top = [...BIG.filter(FR.has).map((key) => ({ key, name: QUANT[key].name })), ...extras].slice(0, TOP_MAX);
+    const side = [...SMALL.filter(FR.has).map((key) => ({ key, name: QUANT[key].name })), ...extras.filter((e) => !top.some((t) => t.key === e.key))].slice(0, SIDE_MAX);
+    const shape = JSON.stringify([top, side]);
+    if (shape === mon.shape) return;
+    mon.shape = shape;
+    mon.cards = {};
+    const make = ({ key, name }, big) => {
+      const value = h("span", { class: "num" }, "--"), unit = h("span", { class: "unit" }), st = h("div", { class: "state" });
+      // 단위는 이름 줄 오른쪽에 둔다: kgf/cm²처럼 긴 단위에서도 큰 숫자가 잘리지 않는다
+      const card = big ? h("div", { class: "card panel" }, h("div", { class: "head" }, h("div", { class: "name" }, name), unit), h("div", { class: "value" }, value), st)
+        : h("div", { class: "small panel" }, h("div", { class: "name" }, name), h("div", { class: "value" }, value, unit), st);
+      mon.cards[key] = { card, value, unit, st };
+      return card;
+    };
+    mon.top.replaceChildren(...top.map((c) => make(c, true)),
+      top.length < TOP_MAX ? h("button", { class: "card panel addcard", onclick: () => FR.openSettings("install", "sensorlist") }, "+ 센서 추가") : "");
+    mon.side.replaceChildren(...side.map((c) => make(c, false)));
+    mon.side.hidden = !side.length;
+  }
 
   FR.buildMonitor = function buildMonitor() {
     const page = $("#page-monitor");
-    const cards = h("div", { class: "cards" });
-    for (const key of BIG) {
-      const value = h("span", { class: "num" }, "--");
-      const unit = h("span", { class: "unit" });
-      const st = h("div", { class: "state" });
-      // 단위는 이름 줄 오른쪽에 둔다: kgf/cm²처럼 긴 단위에서도 큰 숫자가 잘리지 않는다
-      const card = h("div", { class: "card panel" }, h("div", { class: "head" }, h("div", { class: "name" }, QUANT[key].name), unit), h("div", { class: "value" }, value), st);
-      mon.cards[key] = { card, value, unit, st };
-      cards.append(card);
-    }
-    const side = h("div", { class: "side" });
-    for (const key of SMALL) {
-      const value = h("span", { class: "num" }, "--");
-      const unit = h("span", { class: "unit" });
-      const st = h("div", { class: "state" });
-      const card = h("div", { class: "small panel" }, h("div", { class: "name" }, QUANT[key].name), h("div", { class: "value" }, value, unit), st);
-      mon.cards[key] = { card, value, unit, st };
-      side.append(card);
-    }
+    mon.top = h("div", { class: "cards" });
+    mon.side = h("div", { class: "side" });
+    mon.shape = "";
+    layoutCards();
     const head = h("div", { class: "graphhead" });
     const plotBox = h("div", { class: "plot" });
     if (mon.chart) mon.chart.destroy();
     mon.chart = FR.makeChart(plotBox, "clock");
     mon.head = head;
     FR.monPump = FR.pumpRow(); // 펌프를 연결했을 때만 보인다
-    page.replaceChildren(cards, FR.monPump, h("div", { class: "mon-lower" }, h("div", { class: "graphbox panel" }, head, plotBox), side));
+    page.replaceChildren(mon.top, FR.monPump, h("div", { class: "mon-lower" }, h("div", { class: "graphbox panel" }, head, plotBox), mon.side));
     FR.drawMonitorHead();
     FR.monPump.update();
   };
@@ -79,12 +88,22 @@
       for (const [k, t] of temps) if (tempHigh.threshold !== null && t >= tempHigh.threshold) hot.add(k);
       if (!hot.size && temps.length) hot.add(temps.sort((a, b) => b[1] - a[1])[0][0]);
     }
+    layoutCards();
+    FR.extras().forEach((e, i) => {
+      const c = mon.cards[`extra${i}`];
+      if (!c) return;
+      c.value.textContent = v ? FR.autoFmt(e.value) : "--";
+      c.unit.textContent = e.unit;
+      c.card.classList.toggle("missing", !stale && e.value === null);
+      c.card.classList.toggle("stale", stale);
+      c.st.textContent = !stale && e.value === null ? "값 없음" : "";
+    });
     for (const key of [...BIG, ...SMALL]) {
       const c = mon.cards[key];
+      if (!c) continue;
       c.value.textContent = v ? FR.qtext(key, v[key]) : "--";
       c.value.classList.toggle("long", c.value.textContent.length > 5); // 물이 멈추면 차압이 "-0.001"처럼 길어질 수 있다
       c.unit.textContent = QUANT[key].unit();
-      if (key === "cond_us") c.card.hidden = !FR.hasCond();
       const why = FR.whyMissing(key);
       const high = hot.has(key);
       c.card.classList.toggle("alarm", high || CARD_ALARMS[key].some((code) => active.has(code)));

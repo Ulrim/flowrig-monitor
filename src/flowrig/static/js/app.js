@@ -295,9 +295,11 @@
         live && live.test && !stale ? h("span", { class: "pstate test" }, `시험 중 ${FR.hms(live.test.elapsed_s)}`) : null,
         h("span", { class: "pclock" }, $("#clock").textContent)),
       alarms.length ? h("div", { class: "palarms" }, alarms.slice(-3).map((a) => h("div", {}, a.message))) : null,
-      h("div", { class: "ptiles" }, PORTRAIT_KEYS.filter((k) => k !== "cond_us" || FR.hasCond()).map((k) =>
+      h("div", { class: "ptiles" }, PORTRAIT_KEYS.filter(FR.has).map((k) =>
         h("div", { class: "ptile" + (FR.whyMissing(k) ? " missing" : "") }, h("div", { class: "pname" }, FR.QUANT[k].name),
-          h("div", { class: "pvalue" }, v ? FR.qtext(k, v[k]) : "--", h("small", {}, FR.QUANT[k].unit())), h("div", { class: "pwhy" }, FR.whyMissing(k))))),
+          h("div", { class: "pvalue" }, v ? FR.qtext(k, v[k]) : "--", h("small", {}, FR.QUANT[k].unit())), h("div", { class: "pwhy" }, FR.whyMissing(k)))),
+        FR.extras().map((e) => h("div", { class: "ptile" + (e.value === null && !stale ? " missing" : "") }, h("div", { class: "pname" }, e.name),
+          h("div", { class: "pvalue" }, stale ? "--" : FR.autoFmt(e.value), h("small", {}, e.unit)), h("div", { class: "pwhy" }, e.value === null && !stale ? "값 없음" : "")))),
       h("div", { class: "phint" }, "보기 전용 화면입니다. 시험 시작·기록·설정은 휴대폰을 가로로 돌려서 하세요."),
       h("button", { class: "pbtn", onclick: () => { fullOnPhone = true; fitScreen(); updatePortrait(); } }, "원래 화면 작게 보기"));
   }

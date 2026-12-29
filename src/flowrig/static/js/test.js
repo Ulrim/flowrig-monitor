@@ -23,9 +23,15 @@
     return btn;
   };
 
+  // 직접 입력한 센서. 화면에 다 들어가지 않으므로 두 개까지만 보여 주고 나머지는 CSV로 본다
+  function extraRows(summary) {
+    const all = (summary && summary.extras) || [], shown = all.length > 2 ? all.slice(0, 1) : all;
+    const cell = (v) => h("td", {}, FR.fmt(v, 2));
+    return [...shown.map((e) => h("tr", { class: e.avg === null ? "none" : "" }, h("td", {}, e.label), e.avg === null ? h("td", { colspan: 3 }, "측정 안 됨 (센서 이상)") : [cell(e.avg), cell(e.min), cell(e.max)])),
+      all.length > shown.length ? h("tr", { class: "none" }, h("td", { colspan: 4 }, `직접 입력한 센서 ${all.length - shown.length}개가 더 있습니다. CSV에서 보세요.`)) : null];
+  }
   FR.summaryTable = function summaryTable(summary) {
-    const condUsed = FR.hasCond() || !!(summary && summary.cond_us && summary.cond_us.avg != null);
-    const rows = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us"].filter((k) => k !== "cond_us" || condUsed);
+    const rows = ["p_in_bar", "p_out_bar", "dp_bar", "flow_lpm", "temp_in_c", "temp_tank_c", "cond_us"].filter((k) => FR.has(k) || !!(summary && summary[k] && summary[k].avg != null)); // 지금은 뺀 센서도 그때 쟀으면 보인다
     return h("table", { class: "sumtable" },
       h("thead", {}, h("tr", {}, h("th", {}, "항목"), h("th", {}, "평균"), h("th", {}, "최소"), h("th", {}, "최대"))),
       h("tbody", {}, rows.map((k) => {
@@ -33,7 +39,7 @@
         const none = summary && (s.avg === null || s.avg === undefined);
         return h("tr", { class: none ? "none" : "" }, h("td", {}, `${QUANT[k].name} (${QUANT[k].unit()})`),
           none ? h("td", { colspan: 3 }, "측정 안 됨 (센서 이상)") : [h("td", {}, FR.qtext(k, s.avg)), h("td", {}, FR.qtext(k, s.min)), h("td", {}, FR.qtext(k, s.max))]);
-      })));
+      }), extraRows(summary)));
   };
   FR.summaryLine = (t) => {
     const s = t.summary || {};
@@ -42,6 +48,7 @@
   };
 
   // 시작 전 점검: 지금 받은 값만으로 바로 보여 준다(서버는 시작할 때 한 번 더 확인한다)
+  const STATS = ["total_l", "flow_lpm", "dp_bar", "temp_in_c"];
   const CH_NAME = { PT1: "전단 압력", PT2: "후단 압력", FT1: "유량", CT1: "전도도" };
   function precheck() {
     const live = state.live;
@@ -51,8 +58,9 @@
     const bad = [];
     for (const [k, c] of Object.entries(live.channels || {})) if (c.state !== "ok") bad.push(`${CH_NAME[k] || k} ${FR.STATE_TEXT[c.state]}`);
     const v = live.values || {};
-    if (v.temp_in_c === null) bad.push("수온(필터 입구) 센서 응답 없음");
-    if (v.temp_tank_c === null) bad.push("수온(저수조) 센서 응답 없음");
+    if (FR.has("temp_in_c") && v.temp_in_c === null) bad.push("수온(필터 입구) 센서 응답 없음");
+    if (FR.has("temp_tank_c") && v.temp_tank_c === null) bad.push("수온(저수조) 센서 응답 없음");
+    for (const e of FR.extras()) if (e.value === null) bad.push(`${e.name} 값 없음`);
     out.lines.push(bad.length ? { ok: false, text: bad[0] + (bad.length > 1 ? ` 외 ${bad.length - 1}건` : "") } : { ok: true, text: "센서 정상" });
     const st = live.storage || {};
     if (st.ok === false) { out.block = "측정값을 저장하지 못하고 있어 시작할 수 없습니다"; out.lines.push({ ok: false, text: "저장 안 됨" }); }
@@ -200,7 +208,7 @@
             h("div", { class: "k" }, "시험 조건"), h("div", { class: "v" }, t.condition || "-"),
             when, memo),
           notice,
-          h("div", { class: "stat-row" }, stat("total_l"), stat("flow_lpm"), stat("dp_bar"), stat("temp_in_c"))),
+          h("div", { class: "stat-row" }, STATS.filter(FR.has).map(stat))),
         h("div", { class: "testside panel" }, timeLabel, time, minutes, liters, stop, far));
     } else {
       const t = state.lastDone;
@@ -251,7 +259,7 @@
       if (halted) r.notice.update(p);
       r.far.hidden = !FR.remoteBlocked();
       r.stop.hidden = !r.far.hidden;
-      for (const k of ["total_l", "flow_lpm", "dp_bar", "temp_in_c"]) r[k].textContent = v ? FR.qtext(k, v[k]) : "--";
+      for (const k of STATS) if (r[k]) r[k].textContent = v ? FR.qtext(k, v[k]) : "--";
     }
   };
 

@@ -23,7 +23,6 @@ from flowrig.collector import Collector, ModuleStats, Sample, TemperaturePoller
 from flowrig.config import (
     PRESSURE_KEYS,
     PUMP_MAX_SAMPLE_INTERVAL_S,
-    TEMPERATURE_KEYS,
     Config,
     apply_sim_env,
     calibration_changes,
@@ -334,7 +333,7 @@ class Runtime:
                 comm_failing_s={
                     k: self.collector.failing_for_s(k) for k in self.config.channel_keys
                 },
-                temp_silent_s={k: self._temp_silent_s(k) for k in TEMPERATURE_KEYS},
+                temp_silent_s={k: self._temp_silent_s(k) for k in self.config.temperature_keys},
                 storage=self._storage_status,
                 flow_low_muted=self.pump.flow_low_muted(),
             )
@@ -404,6 +403,8 @@ class Runtime:
             "ts": None,
             "values": None,
             "channels": None,
+            "extras": [],
+            "unused_sensors": list(self.config.unused_sensors),  # 추가하지 않은 센서
             "status": None,
         }
         if sample is not None:
@@ -421,6 +422,12 @@ class Runtime:
                 "temp_tank_c": sample.temp_tank_c,
                 "cond_us": sample.cond_us,
             }
+            # 직접 입력한 센서. 설정을 막 바꾼 주기에는 이름이 어긋날 수 있어 이름으로 맞춘다
+            data["extras"] = [
+                {"name": e.name, "unit": e.unit, "value": v}
+                for e, (label, v) in zip(cfg.extra_sensors, sample.extras.items(), strict=False)
+                if label.startswith(e.label)
+            ]
             data["channels"] = {
                 key: {"state": r.state.value, "ma": r.ma} for key, r in sample.channels.items()
             }
@@ -448,8 +455,11 @@ class Runtime:
                         f"{cfg.channels[key].name} 센서: {_STATE_WORDS[reading.state]}"
                     )
             for key, value in (("TT1", sample.temp_in_c), ("TT2", sample.temp_tank_c)):
-                if value is None:
+                if value is None and key in cfg.temperature_keys:
                     out[f"TEMP_COMM_{key}"] = f"{cfg.temperature[key].name} 센서: 응답 없음"
+            for label, value in sample.extras.items():
+                if value is None:
+                    out[f"EXTRA_{label}"] = f"{label} 센서: 값 없음"
         for alarm in (*self.pump_alarms.active(), *self.alarms.active()):
             out.setdefault(alarm.code, alarm.message)
         clock = self.clock_state()
@@ -876,6 +886,11 @@ class Runtime:
         """
         self._refuse_during_test("영점을 맞출")
         self._refuse_while_pump_runs("영점을 맞출")
+        if any(k in self.config.unused_sensors for k in PRESSURE_KEYS):
+            raise RequestError(
+                "전단 압력과 후단 압력 센서를 모두 추가해야 영점을 맞출 수 있습니다.",
+                code="no_pressure",
+            )
         if self.pump.enabled and not self.pump.confirmed_off and not force:
             raise RequestError(
                 "차단기와 연락이 되지 않아 펌프가 멈췄는지 알 수 없습니다. "
@@ -1016,9 +1031,9 @@ class Runtime:
         cfg, collector = self.config, self.collector
         used = [
             (key, ch.name, ch.unit_id, ch.unit, sample.channels.get(key) if sample else None)
-            for key, ch in cfg.channels.items()
+            for key in cfg.channel_keys
+            if (ch := cfg.channels[key])
         ]
-        used.sort(key=lambda u: cfg.channel_keys.index(u[0]))
         used += [
             (key, cfg.temperature[key].name, m.unit_id, "℃", collector.temp_readings.get(key))
             for key, m in cfg.temperature_modules.items()
@@ -1047,7 +1062,9 @@ class Runtime:
             if key in cfg.temperature_modules:
                 entry["temp_c"] = self.poller.latest(key)
             modules.append(entry)
-        assigned = {t.w1_id: key for key, t in self.config.temperature.items() if t.module is None}
+        assigned = {
+            t.w1_id: key for key in cfg.temperature_keys if not (t := cfg.temperature[key]).module
+        }
         try:
             found = self.temp_driver.list_sensors()
         except Exception:
