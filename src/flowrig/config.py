@@ -574,6 +574,14 @@ def config_file_data(config: Config) -> dict:
     return data
 
 
+class ModuleInUseError(ConfigError):
+    """그 번호를 다른 센서가 쓰고 있다. 그 센서를 빼도 되는지 사람이 정해야 한다."""
+
+    def __init__(self, unit_id: int, name: str) -> None:
+        super().__init__(f"{unit_id}번은 지금 {name} 센서가 쓰고 있습니다")
+        self.name = name
+
+
 def assign_module(
     config: Config,
     unit_id: int | None,
@@ -581,12 +589,14 @@ def assign_module(
     extra: dict | None = None,
     limits: tuple[float, float] | None = None,
     moved_from: int | None = None,
+    replace: bool = False,
 ) -> Config:
     """모듈 번호 하나에 어떤 센서가 달렸는지 정한 새 Config. 추가하지 않았던 센서는 추가된다.
 
     key는 정해진 센서(PT1·PT2·FT1·CT1·TT1·TT2), extra는 직접 적은 센서다. 둘 다 없으면 그 번호의
     센서를 뺀다. unit_id 없이 수온을 고르면 모듈이 아니라 DS18B20으로 읽는다. 그 번호를 쓰던
-    센서는 이 센서가 쓰던 번호로 옮긴다(서로 바뀐다).
+    센서는 이 센서가 쓰던 번호로 옮긴다(서로 바뀐다). 옮길 번호가 없으면 거절하고, replace면
+    뺀다. 다른 번호를 지어내지 않는다: 그 번호의 모듈 값이 엉뚱한 센서로 기록된다.
     limits는 4 mA·20 mA일 때의 값, moved_from은 직접 적은 센서가 지금까지 쓰던 번호.
     """
     data = config.model_dump(mode="json", by_alias=True)
@@ -609,15 +619,21 @@ def assign_module(
         if slot["unit_id"] != unit_id or name == key:
             continue
         if key is None and extra is None:
-            data["unused_sensors"] = [*unused, name]
+            unused = [*unused, name]
             continue
-        used = {s["unit_id"] for s in slots.values()} | {e["unit_id"] for e in extras} | {unit_id}
-        slot["unit_id"] = before or next(n for n in range(1, 248) if n not in used)
+        if before:
+            slot["unit_id"] = before
+        elif replace and name in OPTIONAL_SENSOR_KEYS:
+            unused = [*unused, name]
+        else:
+            raise ModuleInUseError(unit_id, (channels.get(name) or temps.get(name))["name"])
     for other in [e for e in extras if e["unit_id"] == unit_id]:
         if before and before != unit_id:
             other["unit_id"] = before
-        else:
+        elif key is None or replace:  # 직접 적은 센서를 고치거나 빼는 것이면 묻지 않는다
             extras.remove(other)
+        else:
+            raise ModuleInUseError(unit_id, other["name"])
 
     if key is not None:
         if key in temps:
@@ -626,9 +642,10 @@ def assign_module(
         target["unit_id"] = unit_id
         if limits is not None:
             target["min"], target["max"] = limits
-        data["unused_sensors"] = [k for k in unused if k != key]
+        unused = [k for k in unused if k != key]
     elif extra is not None:
         extras.append({**extra, "unit_id": unit_id})
+    data["unused_sensors"] = unused
     data["extra_sensors"] = sorted(extras, key=lambda e: e["unit_id"])
     return parse_config(data)
 

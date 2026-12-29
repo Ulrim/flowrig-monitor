@@ -207,7 +207,7 @@
       line.textContent = busy || (found && found.error ? "USB 통신 변환기를 쓸 수 없습니다. 「문제 진단」을 보세요." : `대답하는 모듈 ${answers}개. 번호를 누르면 어떤 센서인지 정할 수 있습니다.`);
     };
     const save = async (body) => {
-      try { await api.post("/api/modules/assign", body); FR.toast("저장했습니다"); await refresh(); } catch (e) { FR.fail(e); }
+      try { if (await FR.assignModule(body)) { FR.toast("저장했습니다"); await refresh(); } } catch (e) { FR.fail(e); }
     };
     const custom = async (n, old) => {
       const name = await Keyboard.textInput({ label: `${n}번 센서의 이름`, value: old ? old.name : "", maxLength: 20 });
@@ -239,6 +239,8 @@
           close = Keyboard.openLayer(d);
         });
         const wanted = body === "custom" ? await custom(n, extra) : body;
+        const from = wanted && wanted.key ? at[wanted.key] : null, other = extra ? extra.name : names[Object.keys(at).find((k) => at[k] === n)];
+        if (from && from !== n && other && !(await Keyboard.confirmDialog({ message: "두 센서의 번호를 서로 바꿀까요?", lines: [`${names[wanted.key]}: ${from}번 → ${n}번`, `${other}: ${n}번 → ${from}번`], ok: "서로 바꾸기" }))) return;
         if (wanted && ctx.alive()) await save(wanted);
       } catch (e) { FR.fail(e); } finally { open = false; }
     };

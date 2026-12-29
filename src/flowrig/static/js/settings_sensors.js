@@ -37,12 +37,12 @@
   }
 
   // 모듈 번호 고르기. 지금 대답하는 모듈을 찾아 바로 표시한다. move면 다른 센서와 서로 바꿀 수도 있다.
-  function chooseModule(name, sensors, { move = null, wire = false } = {}) {
+  function chooseModule(name, sensors, { move = null, swap = !!move, wire = false } = {}) {
     const options = (found) => {
       const list = Array.from({ length: COUNT }, (_, i) => {
         const n = i + 1, by = sensors.find((s) => s.unit_id === n), m = found && found.modules.find((x) => x.unit_id === n);
         if (by && by.id === move) return { label: `${n}번`, sub: "지금 번호", value: n, off: true };
-        if (by) return { label: `${n}번`, sub: move ? `${by.label}와 바꾸기` : `${by.label} 사용 중`, value: n, off: !move };
+        if (by) return { label: `${n}번`, sub: swap ? `${by.label} 센서와 서로 바꾸기` : `${by.label} 사용 중`, value: n, off: !swap };
         if (m && m.good) return { label: `${n}번`, sub: `연결됨 · ${maText(m.ma)}`, value: n, cls: "on" };
         return { label: `${n}번`, sub: m && m.broken.length ? "번호 겹침 의심" : found ? "대답 없음" : "찾는 중…", value: n };
       });
@@ -77,6 +77,17 @@
     const unit = await Keyboard.textInput({ label: `${name}의 단위 (없으면 비워 두세요)`, value: old ? old.unit : "", maxLength: 12, lang: "en" });
     return unit === null ? null : { label: name, unit };
   }
+
+  // 번호에 센서를 정한다. 다른 센서가 쓰는 번호면 그 센서를 빼도 되는지 묻는다. 그만두면 false.
+  FR.assignModule = async (body) => {
+    try { await api.post("/api/modules/assign", body); return true; } catch (e) {
+      if (e.code !== "module_in_use") throw e;
+      const ok = await Keyboard.confirmDialog({ message: e.message, sub: "그 센서를 빼고 이 센서로 바꿀까요?\n뺀 센서는 화면과 기록에서 사라지며, 나중에 다시 추가할 수 있습니다.", ok: "빼고 바꾸기", danger: true });
+      if (!ok) return false;
+      await api.post("/api/modules/assign", { ...body, replace: true });
+      return true;
+    }
+  };
 
   FR.addSensor = FR.once(async function addSensor() {
     if (FR.state.live && FR.state.live.test) { FR.toast("시험 중에는 센서를 바꿀 수 없습니다. 시험을 끝낸 뒤 하세요.", true); return false; }
@@ -138,7 +149,7 @@
       return;
     }
     if (act === "module") {
-      const n = await chooseModule(s.label, sensors, { move: s.id, wire: isTemp(s.key) && s.unit_id !== null });
+      const n = await chooseModule(s.label, sensors, { move: s.id, swap: s.unit_id !== null, wire: isTemp(s.key) && s.unit_id !== null });
       if (n === undefined) return;
       if (n === null) { await api.post("/api/modules/assign", { key: s.key }); FR.openSettings("install", "temp"); return; }
       await save(s, n, s.key ? null : s.unit_id);

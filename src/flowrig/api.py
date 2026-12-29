@@ -27,6 +27,7 @@ from flowrig.config import (
     CHANNEL_KEYS,
     Config,
     ConfigError,
+    ModuleInUseError,
     assign_module,
     describe_error,
     install_level_changes,
@@ -170,6 +171,7 @@ class ModuleAssign(BaseModel):
     moved_from: int | None = Field(
         None, ge=1, le=247, description="직접 적은 센서가 지금까지 쓰던 번호(번호를 바꿀 때)"
     )
+    replace: bool = Field(False, description="그 번호를 쓰던 센서를 빼고 이 센서로 바꾼다")
 
 
 class SensorRemove(BaseModel):
@@ -817,7 +819,9 @@ def create_app(
         limits = None if body.min is None else (body.min, body.max)
         return _save_sensors(
             request,
-            lambda c: assign_module(c, body.unit_id, body.key, extra, limits, body.moved_from),
+            lambda c: assign_module(
+                c, body.unit_id, body.key, extra, limits, body.moved_from, body.replace
+            ),
         )
 
     @app.post("/api/modules/remove", summary="센서 빼기", tags=["설정"])
@@ -832,6 +836,8 @@ def create_app(
     def _save_sensors(request: Request, change: Callable[[Config], Config]) -> dict[str, Any]:
         try:
             new = change(rt.file_config)
+        except ModuleInUseError as exc:
+            raise ApiError(409, f"{exc}.", "module_in_use") from exc
         except ConfigError as exc:
             reasons = [line.strip(" -") for line in str(exc).splitlines()[1:]] or [str(exc)]
             raise ApiError(422, reasons, "invalid") from exc

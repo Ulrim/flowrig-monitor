@@ -248,7 +248,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `GET /api/diagnostics` | 모듈·수온 센서별 통신 상태, 수집 주기 통계 |
 | `GET /api/modules/scan` | 모듈 찾기의 진행과 마지막 결과(번호, 값, 문제와 할 일) |
 | `POST /api/modules/scan` | 연결된 변환 모듈 찾기와 문제 진단(1~10번, `full`이면 247번까지). 시험 중이거나 펌프가 켜져 있으면 거절 |
-| `POST /api/modules/assign` | 센서 추가·변경(`key` 또는 직접 적은 `extra`와 `unit_id`). 둘 다 없으면 그 번호의 센서를 뺀다 |
+| `POST /api/modules/assign` | 센서 추가·변경(`key` 또는 직접 적은 `extra`와 `unit_id`). 둘 다 없으면 그 번호의 센서를 뺀다. 쓰던 번호가 있으면 두 센서가 서로 바뀌고, 없으면 409 `module_in_use`로 거절한다(`replace: true`면 그 번호를 쓰던 센서를 빼고 바꾼다) |
 | `POST /api/modules/remove` | 센서 빼기(`key` 또는 직접 적은 센서의 `unit_id`) |
 | `POST /api/modules/number` | 하나만 연결한 모듈의 번호 바꾸기(본체 화면에서만) |
 | `GET /api/network`, `GET /api/network/wifi`, `POST /api/network/wifi` | 랜선·와이파이 상태, 와이파이 찾기, 연결(본체만) |

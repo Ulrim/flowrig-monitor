@@ -3,7 +3,14 @@
 import pytest
 
 from flowrig.collector import Collector, TemperaturePoller
-from flowrig.config import ConfigError, assign_module, config_file_data, parse_config
+from flowrig.config import (
+    ConfigError,
+    ModuleInUseError,
+    assign_module,
+    config_file_data,
+    parse_config,
+    remove_sensor,
+)
 from flowrig.convert import ChannelState
 from flowrig.drivers.base import DriverError
 from flowrig.modscan import diagnose
@@ -27,11 +34,22 @@ def test_sensors_swap_when_the_number_is_taken(cfg3):
     assert units(assign_module(cfg3, 1, "FT1")) == {"PT1": 3, "PT2": 2, "FT1": 1}
 
 
-def test_temperature_takes_a_number_and_the_old_sensor_gets_a_free_one(cfg3):
-    cfg = assign_module(cfg3, 1, "TT1")
-    assert units(cfg) == {"PT1": 4, "PT2": 2, "FT1": 3, "TT1": 1}
-    back = assign_module(cfg, 1, "PT1")
-    assert units(back) == {"PT1": 1, "PT2": 2, "FT1": 3, "TT1": 4}
+def test_used_number_is_refused_instead_of_moving_the_old_sensor_somewhere(cfg3):
+    """다른 번호를 지어내면 그 모듈의 값이 엉뚱한 센서로 기록된다."""
+    for change in ({"key": "TT1"}, {"extra": LEVEL}):
+        with pytest.raises(ModuleInUseError, match="3번은 지금 유량"):
+            assign_module(cfg3, 3, **change)
+        cfg = assign_module(cfg3, 3, **change, replace=True)
+        assert cfg.unused_sensors == ["FT1"]
+        assert set(units(cfg).values()) == {1, 2, 3}
+
+
+def test_removed_sensor_takes_no_number_from_the_others(cfg3):
+    cfg = assign_module(remove_sensor(cfg3, "PT2"), 3, "PT2", replace=True)
+    assert cfg.unused_sensors == ["FT1"]
+    assert cfg.channels["PT1"].unit_id == 1 and cfg.channels["PT2"].unit_id == 3
+    with pytest.raises(ModuleInUseError, match="수위"):
+        assign_module(assign_module(cfg3, 5, extra=LEVEL), 5, "TT1")
 
 
 def test_temperature_range_survives_a_move(cfg3):
@@ -50,10 +68,6 @@ def test_own_sensor_is_added_changed_and_removed(cfg3):
     gone = assign_module(cfg, 5)
     assert gone == cfg3
     assert "extra_sensors" not in config_file_data(gone)
-
-
-def test_own_sensor_on_a_used_number_moves_the_old_one(cfg3):
-    assert units(assign_module(cfg3, 2, extra=LEVEL)) == {"PT1": 1, "PT2": 4, "FT1": 3, "수위": 2}
 
 
 def test_bad_choices_are_refused(cfg3):
@@ -104,6 +118,15 @@ def test_assigning_on_screen_applies_at_once(local):  # noqa: F811
     assert gone.json()["config"]["unused_sensors"] == ["PT1"]
     both = local.post("/api/modules/assign", json={"unit_id": 9, "key": "PT1", "extra": LEVEL})
     assert both.status_code == 422
+
+
+def test_used_number_needs_a_second_press(local):  # noqa: F811
+    body = {"unit_id": 3, "extra": LEVEL}
+    r = local.post("/api/modules/assign", json=body)
+    assert r.status_code == 409 and r.json()["code"] == "module_in_use"
+    assert local.get("/api/config").json()["channels"]["FT1"]["unit_id"] == 3
+    done = local.post("/api/modules/assign", json={**body, "replace": True}).json()["config"]
+    assert done["unused_sensors"] == ["FT1"]
 
 
 def test_assigning_is_refused_during_a_test(local):  # noqa: F811
