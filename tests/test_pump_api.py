@@ -350,6 +350,8 @@ def test_no_setting_that_guards_the_pump_can_be_changed_from_another_device(scre
             node = body
             for key in path[:-1]:
                 node = node[key]
+            if name == "extra_sensors":
+                wanted = [{"unit_id": 9, "name": "예비", "unit": "", "min": 0, "max": 1}]
             if node[path[-1]] == wanted:
                 continue
             node[path[-1]] = wanted
@@ -374,6 +376,7 @@ def test_no_setting_that_guards_the_pump_can_be_changed_from_another_device(scre
         "temperature.TT1.offset",
         "temperature.TT1.w1_id",
         "temperature.TT1.module",
+        "extra_sensors",
         "alarms.temp_high_c",
         "sample_interval_s",
         "pump.stop_pressure_bar",

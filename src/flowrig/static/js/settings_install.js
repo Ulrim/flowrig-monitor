@@ -174,6 +174,93 @@
   // 열어 두면 되풀이해서 찾으므로, 플러그를 꽂거나 뽑으면 잠시 뒤 표가 바뀐다.
   // 전류가 전혀 없으면 원시값이 0이라 계산값은 -120 mA가 된다. 있을 수 없는 값이므로 0으로 보여 준다
   const shownMa = (ma) => (ma === null ? null : Math.max(0, ma));
+  // 모듈 1~10번: 번호마다 들어오는 값을 보여 주고, 누르면 어떤 센서인지 정한다
+  const UNIT_TEXT = { "kgf/cm2": "kgf/cm²", "uS/cm": "µS/cm" };
+  function moduleGrid(ctx) {
+    const COUNT = 10;
+    const line = h("div", { class: "note" }, "모듈을 찾고 있습니다…");
+    const cards = Array.from({ length: COUNT }, (_, i) => {
+      const n = i + 1, name = h("span", { class: "mn" }), value = h("span", { class: "mv" }), ma = h("span", { class: "ma" });
+      const root = h("button", { class: "mod", onclick: () => pick(n) }, h("b", {}, `${n}번`), h("span", { class: "mt" }, name, ma), value);
+      return { n, root, name, value, ma };
+    });
+    let live = [], found = null, busy = "", open = false;
+    const digits = (v) => (Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2);
+    const draw = () => {
+      let answers = 0;
+      for (const c of cards) {
+        const m = live.find((x) => x.unit_id === c.n), s = found && found.modules.find((x) => x.unit_id === c.n);
+        let cls = "", name, value, ma = "";
+        if (m) {
+          name = m.name;
+          if (m.state === "ok") { value = `${FR.fmt(m.value, digits(m.value))} ${UNIT_TEXT[m.unit] || m.unit}`; cls = "ok"; answers += 1; }
+          else if (m.state === "no_response") { value = s && s.broken.length ? "깨진 대답" : "응답 없음"; cls = "bad"; }
+          else { value = m.state === "wire_break" ? "전류 없음" : FR.STATE_TEXT[m.state]; cls = "warn"; answers += 1; }
+          if (m.ma !== null) ma = `${FR.fmt(shownMa(m.ma), 2)} mA`;
+        } else if (s && s.good) { name = "센서를 고르세요"; value = "연결됨"; ma = `${FR.fmt(shownMa(s.ma), 2)} mA`; cls = "new"; answers += 1; }
+        else if (s && s.broken.length) { name = "번호가 겹쳤을 수 있음"; value = "깨진 대답"; cls = "bad"; }
+        else { name = "비어 있음"; value = ""; }
+        c.root.className = "mod " + cls;
+        c.name.textContent = name; c.value.textContent = value; c.ma.textContent = ma;
+      }
+      line.textContent = busy || (found && found.error ? "USB 통신 변환기를 쓸 수 없습니다. 「문제 진단」을 보세요." : `대답하는 모듈 ${answers}개. 번호를 누르면 어떤 센서인지 정할 수 있습니다.`);
+    };
+    const save = async (body) => {
+      try { await api.post("/api/modules/assign", body); FR.toast("저장했습니다"); await refresh(); } catch (e) { FR.fail(e); }
+    };
+    const custom = async (n, old) => {
+      const name = await Keyboard.textInput({ label: `${n}번 센서의 이름`, value: old ? old.name : "", maxLength: 20 });
+      if (!name) return null;
+      const unit = await Keyboard.textInput({ label: `${name}의 단위 (없으면 비워 두세요)`, value: old ? old.unit : "", maxLength: 12, lang: "en" });
+      if (unit === null) return null;
+      const min = await Keyboard.numberInput({ label: `${name} — 4 mA일 때의 값`, unit, value: old ? old.min : 0 });
+      if (min === null) return null;
+      const max = await Keyboard.numberInput({ label: `${name} — 20 mA일 때의 값`, unit, value: old ? old.max : 100, sub: `4 mA일 때의 값(${min})보다 커야 합니다` });
+      return max === null ? null : { unit_id: n, extra: { name, unit, min, max } };
+    };
+    const pick = async (n) => {
+      if (open) return;
+      open = true;
+      try {
+        const cfg = await api.get("/api/config");
+        const extra = (cfg.extra_sensors || []).find((e) => e.unit_id === n);
+        const at = Object.fromEntries([...CH_KEYS.filter((k) => cfg.channels[k]).map((k) => [k, cfg.channels[k].unit_id]), ...["TT1", "TT2"].map((k) => [k, cfg.temperature[k].module ? cfg.temperature[k].module.unit_id : null])]);
+        const names = Object.fromEntries([...CH_KEYS.filter((k) => cfg.channels[k]).map((k) => [k, cfg.channels[k].name]), ...["TT1", "TT2"].map((k) => [k, cfg.temperature[k].name])]);
+        const body = await new Promise((resolve) => {
+          let close = null;
+          const done = (v) => { close(); resolve(v); };
+          const option = (on, label, sub, value) => h("button", { class: "btn opt" + (on ? " on" : ""), onclick: () => done(value) }, label, sub ? h("small", {}, sub) : null);
+          const d = h("div", { class: "dialog picker" }, h("div", { class: "msg" }, `${n}번 모듈에 연결한 센서`),
+            h("div", { class: "opts" }, ...Object.keys(at).map((k) => option(at[k] === n, names[k], at[k] && at[k] !== n ? `지금 ${at[k]}번` : "", { unit_id: n, key: k })),
+              option(!!extra, extra ? extra.name : "직접 입력", extra ? "고치기" : "이름·단위·범위", "custom"), option(false, "쓰지 않음", "", { unit_id: n })),
+            h("div", { class: "btns" }, h("button", { class: "btn", onclick: () => done(null) }, "취소")));
+          close = Keyboard.openLayer(d);
+        });
+        const wanted = body === "custom" ? await custom(n, extra) : body;
+        if (wanted && ctx.alive()) await save(wanted);
+      } catch (e) { FR.fail(e); } finally { open = false; }
+    };
+    const refresh = async () => {
+      const d = await api.get("/api/diagnostics");
+      if (!ctx.alive()) return;
+      live = d.modules;
+      draw();
+    };
+    ctx.body.append(line, h("div", { class: "mods" }, ...cards.map((c) => c.root)));
+    draw();
+    ctx.every(async () => {
+      if (open) return;
+      try {
+        const s = await api.get("/api/modules/scan");
+        if (!ctx.alive()) return;
+        if (s.result) found = s.result;
+        await refresh();
+        if (!s.running && ctx.alive() && !open) {
+          try { await api.post("/api/modules/scan", {}); busy = ""; } catch (e) { busy = `${e.message} 정해 둔 센서의 값만 보여 줍니다.`; found = null; }
+        }
+      } catch (e) { /* 다음 주기에 다시 */ }
+    }, 1000);
+  }
   function moduleFinder(ctx) {
     const line = h("div", { class: "statusline" }, "모듈을 찾고 있습니다…");
     const rows = h("tbody"), findings = h("div", { class: "findings" }), change = h("div", { class: "btnrow" });
@@ -216,7 +303,7 @@
     };
     const draw = (r) => {
       const answered = r.modules.filter((m) => m.good);
-      const list = r.modules.filter((m) => m.good || m.broken.length || m.key);
+      const list = r.modules.filter((m) => m.good || m.broken.length || m.key).slice(0, 10);
       rows.replaceChildren(...list.map((m) => {
         const [cls, text] = m.good ? (m.good < m.tries ? ["warn", "가끔 끊김"] : ["ok", "응답"]) : m.broken.length ? ["bad", "깨짐"] : ["bad", "응답 없음"];
         return h("tr", {}, h("td", {}, `${m.unit_id}번`), h("td", {}, m.name || "쓰지 않음"), h("td", {}, FR.fmt(shownMa(m.ma), 2)), h("td", {}, FR.fmt(m.raw, 0)), h("td", {}, h("span", { class: "badge " + cls }, text)));
@@ -250,8 +337,8 @@
         const m = d && d.modules.find((x) => x.unit_id === waiting.number && x.state !== "no_response");
         if (m) waitLine(m.ma);
       }
-      full.disabled = s.running && s.last > 16;
-      full.textContent = s.running && s.last > 16 ? `${s.at} / ${s.last}` : "247번까지 찾기";
+      full.disabled = s.running && s.last > 10;
+      full.textContent = s.running && s.last > 10 ? `${s.at} / ${s.last}` : "247번까지 찾기";
       if (s.result && s.result.serial !== shown) { shown = s.result.serial; draw(s.result); }
       if (!s.running) begin(false);
     }, 1000);
@@ -260,9 +347,10 @@
   PANES.comm = {
     title: "통신 점검", desc: "들어오는 값, 연결된 모듈 찾기, 문제 진단",
     build(ctx) {
-      const tab = state.settings.commTab || "live";
-      ctx.actions.append(h("div", { class: "seg" }, [["live", "지금 값"], ["find", "모듈 찾기·진단"]].map(([id, label]) =>
+      const tab = state.settings.commTab || "grid";
+      ctx.actions.append(h("div", { class: "seg" }, [["grid", "모듈 1~10번"], ["live", "자세한 값"], ["find", "문제 진단"]].map(([id, label]) =>
         h("button", { class: tab === id ? "on" : "", onclick: () => { if (tab !== id) { state.settings.commTab = id; ctx.rebuild(); } } }, label))));
+      if (tab === "grid") { moduleGrid(ctx); return; }
       if (tab === "find") { moduleFinder(ctx); return; }
       const body = h("tbody");
       const tbody = h("tbody");

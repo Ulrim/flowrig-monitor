@@ -26,6 +26,7 @@ from flowrig.config import (
     CHANNEL_KEYS,
     Config,
     ConfigError,
+    assign_module,
     describe_error,
     install_level_changes,
     parse_config,
@@ -139,12 +140,27 @@ class ZeroRequest(BaseModel):
 
 
 class ModuleScan(BaseModel):
-    full: bool = Field(False, description="true면 247번까지(1분쯤), 아니면 16번까지")
+    full: bool = Field(False, description="true면 247번까지(1분쯤), 아니면 10번까지")
 
 
 class ModuleNumber(BaseModel):
     current: int = Field(ge=1, le=247, description="지금 번호")
     new: int = Field(ge=1, le=247, description="바꿀 번호")
+
+
+class ExtraSensorBody(BaseModel):
+    name: str = Field(min_length=1, max_length=20, description="센서 이름")
+    unit: str = Field("", max_length=12, description="단위")
+    min: float = Field(description="4 mA일 때의 값")
+    max: float = Field(description="20 mA일 때의 값")
+
+
+class ModuleAssign(BaseModel):
+    unit_id: int = Field(ge=1, le=247, description="모듈 번호")
+    key: str | None = Field(None, max_length=8, description="PT1 | PT2 | FT1 | CT1 | TT1 | TT2")
+    extra: ExtraSensorBody | None = Field(
+        None, description="직접 적은 센서. key와 함께 쓰지 않는다"
+    )
 
 
 class CurrentCalibration(BaseModel):
@@ -755,6 +771,20 @@ def create_app(
         except DriverError as exc:
             raise ApiError(409, f"{exc}.", "module") from exc
         return {"current": body.current, "new": body.new}
+
+    @app.post("/api/modules/assign", summary="모듈 번호에 센서 정하기", tags=["설정"])
+    def modules_assign(body: ModuleAssign, request: Request) -> dict[str, Any]:
+        _refuse_module_work("센서를 정할")
+        if body.key is not None and body.extra is not None:
+            raise ApiError(422, "센서는 하나만 고르세요.", "invalid")
+        extra = body.extra.model_dump() if body.extra else None
+        try:
+            new = assign_module(rt.file_config, body.unit_id, body.key, extra)
+        except ConfigError as exc:
+            reasons = [line.strip(" -") for line in str(exc).splitlines()[1:]] or [str(exc)]
+            raise ApiError(422, reasons, "invalid") from exc
+        # 저장은 설정 저장과 같은 길로 한다: 잠금, 펌프 보호, 시험 중 제한이 그대로 걸린다
+        return put_config(request, new.model_dump(mode="json", by_alias=True))
 
     # --- 망 연결(이더넷·와이파이) ------------------------------------------------
 

@@ -18,10 +18,11 @@ from flowrig.drivers.base import AnalogInputDriver, DriverError
 
 log = logging.getLogger(__name__)
 
-QUICK_LAST = 16
+QUICK_LAST = 10
 FULL_LAST = 247
 TRIES = 3  # 대답한 번호를 불러 보는 횟수
 SILENT_TRIES = 2  # 쓰기로 한 번호가 조용할 때 불러 보는 횟수
+LOST_S = 600  # 이 안에 대답한 적이 있는 번호가 조용해지면 '끊겼다'고 알린다
 PAUSE_S = 0.03  # 사이사이 수집이 통신선을 쓰게 비켜 준다
 
 
@@ -30,6 +31,8 @@ def _expected(config: Config) -> dict[int, tuple[str, str]]:
     out = {ch.unit_id: (key, ch.name) for key, ch in config.channels.items()}
     for key, module in config.temperature_modules.items():
         out[module.unit_id] = (key, config.temperature[key].name)
+    for extra in config.extra_sensors:
+        out[extra.unit_id] = (f"X{extra.unit_id}", extra.name)
     return out
 
 
@@ -37,8 +40,13 @@ def _item(level: str, title: str, *steps: str) -> dict[str, Any]:
     return {"level": level, "title": title, "steps": list(steps)}
 
 
-def diagnose(modules: list[dict[str, Any]], config: Config, last: int) -> list[dict[str, Any]]:
-    """찾은 결과로 무엇이 문제인지와 확인할 것을 급한 차례로 돌려준다."""
+def diagnose(
+    modules: list[dict[str, Any]], config: Config, last: int, lost: list[int] | None = None
+) -> list[dict[str, Any]]:
+    """찾은 결과로 무엇이 문제인지와 확인할 것을 급한 차례로 돌려준다.
+
+    lost는 조금 전까지 대답하다가 지금은 조용하거나 깨진 번호들이다.
+    """
     found = {m["unit_id"]: m for m in modules if m["good"]}
     broken = [m["unit_id"] for m in modules if m["broken"]]
     expected = {unit: name for unit, (_, name) in _expected(config).items()}
@@ -48,6 +56,18 @@ def diagnose(modules: list[dict[str, Any]], config: Config, last: int) -> list[d
     strangers = [u for u in found if u not in expected]
     items: list[dict[str, Any]] = []
 
+    if lost:
+        numbers = ", ".join(f"{u}번" for u in lost)
+        items.append(
+            _item(
+                "bad",
+                f"조금 전까지 대답하던 {numbers}이 끊겼습니다",
+                "모듈을 더 꽂은 뒤 끊겼다면 그 모듈의 플러그를 빼 보세요. 다시 나오면 그 모듈의 "
+                "A선과 B선이 바뀌었거나 번호가 겹친 것입니다",
+                "어느 모듈을 더 꽂아도 끊기면 통신선 부하 문제입니다. 모듈의 종단 저항(120Ω)과 "
+                "24V 전압을 확인하세요",
+            )
+        )
     if broken:
         numbers = ", ".join(f"{u}번" for u in broken)
         items.append(
@@ -97,6 +117,16 @@ def diagnose(modules: list[dict[str, Any]], config: Config, last: int) -> list[d
                     f"{numbers}과 겹쳤을 수 있습니다",
                 )
             items.append(_item("bad", title, *steps))
+    noisy = [u for u, m in sorted(found.items()) if m.get("noisy")]
+    if noisy:
+        numbers = ", ".join(f"{u}번" for u in noisy)
+        items.append(
+            _item(
+                "warn",
+                f"{numbers}의 대답에 잡음이 섞여 있습니다. 값은 걸러서 읽고 있습니다",
+                "A/B선을 짧게 하고, 모터·220V 선과 떨어뜨리세요",
+            )
+        )
     for unit, m in sorted(found.items()):
         name = expected.get(unit)
         if m["good"] < m["tries"]:
@@ -127,8 +157,7 @@ def diagnose(modules: list[dict[str, Any]], config: Config, last: int) -> list[d
             _item(
                 "warn",
                 f"쓰지 않는 {numbers} 모듈이 연결되어 있습니다",
-                "유량계의 수온 출력을 연결한 것이면 설정 > 설치·점검 > 수온 센서 지정에서 "
-                "「유량계」를 고르세요",
+                "「모듈 1~10번」에서 그 번호를 눌러 어떤 센서인지(수온 등) 정하세요",
             )
         )
     if not items:
@@ -148,6 +177,7 @@ class ModuleScanner:
         self._last = QUICK_LAST
         self._result: dict[str, Any] | None = None
         self._serial = 0
+        self._heard: dict[int, float] = {}  # 번호 → 마지막으로 제대로 대답한 시각
         self._cancel = threading.Event()
         self._idle = threading.Event()
         self._idle.set()
@@ -183,7 +213,9 @@ class ModuleScanner:
         result: dict[str, Any] = {"scanned_to": last, "modules": [], "error": None}
         try:
             result["modules"] = self.scan(last)
-            result["findings"] = diagnose(result["modules"], self._config(), last)
+            result["findings"] = diagnose(
+                result["modules"], self._config(), last, self._lost(result["modules"], last)
+            )
         except DriverError as exc:
             result["error"] = str(exc)
             result["findings"] = [
@@ -201,6 +233,14 @@ class ModuleScanner:
             self._running = False
             self._idle.set()
 
+    def _lost(self, modules: list[dict[str, Any]], last: int) -> list[int]:
+        now = time.monotonic()
+        good = {m["unit_id"] for m in modules if m["good"]}
+        lost = [u for u, at in self._heard.items() if u <= last and u not in good]
+        lost = sorted(u for u in lost if now - self._heard[u] < LOST_S)
+        self._heard.update(dict.fromkeys(good, now))
+        return lost
+
     def scan(self, last: int) -> list[dict[str, Any]]:
         cfg = self._config()
         by_unit = _expected(cfg)
@@ -210,12 +250,14 @@ class ModuleScanner:
                 break
             with self._lock:
                 self._at = unit
-            tries, good, raw, answers = 0, 0, None, []
+            tries, good, raw, answers, noisy = 0, 0, None, [], False
+            size = 5 + 2 * cfg.modbus_ai.count
             while tries < TRIES:
                 value, answer = self._ai.probe(unit)
                 tries += 1
                 if value is not None:
                     good, raw = good + 1, value
+                    noisy = noisy or len(answer) > size
                 elif answer:
                     answers.append(answer.hex(" "))
                 elif not good and tries >= (SILENT_TRIES if unit in by_unit else 1):
@@ -239,6 +281,7 @@ class ModuleScanner:
                     "tries": tries,
                     "good": good,
                     "broken": sorted(set(answers)),
+                    "noisy": noisy,
                 }
             )
         return modules
@@ -263,6 +306,7 @@ class ModuleScanner:
             if self._ai.probe(current)[0] is None:
                 raise DriverError(f"{current}번 모듈이 대답하지 않습니다")
             self._ai.set_address(current, new)
+            self._heard.pop(current, None)  # 번호가 바뀐 것이지 끊긴 것이 아니다
             log.info("모듈 번호를 바꿨습니다: %d → %d (전원을 껐다 켜면 적용)", current, new)
         finally:
             with self._lock:

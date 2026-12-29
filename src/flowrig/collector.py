@@ -196,6 +196,8 @@ class Collector:
     def __post_init__(self) -> None:
         # 안 쓰는 채널은 0으로 남는다
         self.stats = {key: ModuleStats() for key in (*CHANNEL_KEYS, *TEMPERATURE_KEYS)}
+        self.extra_readings: dict[int, ChannelReading] = {}  # 직접 적은 센서: 모듈 번호 → 마지막 값
+        self._extra_next = 0
         self.temp_readings: dict[str, ChannelReading] = {}  # 변환 모듈로 읽은 수온의 마지막 상태
         self._subscribers: list[Callable[[Sample], None]] = []
         self._total_l = 0.0
@@ -256,6 +258,34 @@ class Collector:
         if reading.state is ChannelState.OK and reading.value is not None:
             self.temps.put(key, reading.value + self.config.temperature[key].offset)
 
+    def _read_extras(self, deadline: float) -> None:
+        """직접 적은 센서를 돌아가며 읽는다. 대답 없는 것이 있어도 한 주기에 하나만 기다린다."""
+        extras = self.config.extra_sensors
+        units = {e.unit_id for e in extras}
+        for gone in [u for u in self.extra_readings if u not in units]:
+            self.extra_readings.pop(gone, None)
+        for turn in range(len(extras)):
+            if turn and self.clock() >= deadline:
+                break
+            extra = extras[self._extra_next % len(extras)]
+            self._extra_next += 1
+            key = f"X{extra.unit_id}"
+            self.stats.setdefault(key, ModuleStats())
+            raw = self._read_unit(key, extra.unit_id, 1, deadline)
+            if raw is None:
+                self.extra_readings[extra.unit_id] = NO_RESPONSE
+                break
+            ch = ChannelConfig(
+                name=extra.name,
+                unit_id=extra.unit_id,
+                min=extra.min,
+                max=extra.max,
+                unit=extra.unit,
+            )
+            self.extra_readings[extra.unit_id] = convert_channel(
+                raw, ch, self.config.modbus_ai, self.config.alarms
+            )
+
     def _read_unit(self, key: str, unit_id: int, times: int, deadline: float) -> float | None:
         st = self.stats[key]
         retries_left = 0 if st.failing_since is not None else 1
@@ -296,6 +326,7 @@ class Collector:
             readings[key] = self._read_channel(key, deadline)
         for key, module in cfg.temperature_modules.items():
             self._read_temperature(key, module, began + budget)
+        self._read_extras(began + budget)
 
         def pressure(key: str) -> float | None:
             value = readings[key].value
@@ -459,5 +490,6 @@ class Collector:
 
     def failing_for_s(self, key: str) -> float | None:
         """모듈이 연속으로 실패한 시간. 정상이면 None."""
-        since = self.stats[key].failing_since
+        st = self.stats.get(key)
+        since = st.failing_since if st else None
         return None if since is None else self.clock() - since

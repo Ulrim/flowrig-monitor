@@ -19,7 +19,7 @@ from flowrig import __version__
 from flowrig.advice import alarm_advice
 from flowrig.alarm import AlarmEngine, build_conditions
 from flowrig.cloud import CloudSync
-from flowrig.collector import Collector, Sample, TemperaturePoller
+from flowrig.collector import Collector, ModuleStats, Sample, TemperaturePoller
 from flowrig.config import (
     PRESSURE_KEYS,
     PUMP_MAX_SAMPLE_INTERVAL_S,
@@ -1013,41 +1013,40 @@ class Runtime:
     def diagnostics(self) -> dict[str, Any]:
         with self._lock:
             sample = self._recent[-1] if self._recent else None
+        cfg, collector = self.config, self.collector
+        used = [
+            (key, ch.name, ch.unit_id, ch.unit, sample.channels.get(key) if sample else None)
+            for key, ch in cfg.channels.items()
+        ]
+        used.sort(key=lambda u: cfg.channel_keys.index(u[0]))
+        used += [
+            (key, cfg.temperature[key].name, m.unit_id, "℃", collector.temp_readings.get(key))
+            for key, m in cfg.temperature_modules.items()
+        ]
+        used += [
+            (f"X{e.unit_id}", e.name, e.unit_id, e.unit, collector.extra_readings.get(e.unit_id))
+            for e in cfg.extra_sensors
+        ]
         modules = []
-        for key in self.config.channel_keys:
-            ch, st = self.config.channels[key], self.collector.stats[key]
-            reading = sample.channels.get(key) if sample else None
-            modules.append(
-                {
-                    "key": key,
-                    "name": ch.name,
-                    "unit_id": ch.unit_id,
-                    "state": reading.state.value if reading else ChannelState.NO_RESPONSE.value,
-                    "raw": reading.raw if reading else None,
-                    "ma": reading.ma if reading else None,
-                    "ma_measured": reading.ma_measured if reading else None,
-                    "last_response_ms": st.last_response_ms,
-                    "error_count": st.error_count,
-                    "failing_s": self.collector.failing_for_s(key),
-                }
-            )
-        for key, module in self.config.temperature_modules.items():
-            st, reading = self.collector.stats[key], self.collector.temp_readings.get(key)
-            modules.append(
-                {
-                    "key": key,
-                    "name": self.config.temperature[key].name,
-                    "unit_id": module.unit_id,
-                    "state": reading.state.value if reading else ChannelState.NO_RESPONSE.value,
-                    "raw": reading.raw if reading else None,
-                    "ma": reading.ma if reading else None,
-                    "ma_measured": reading.ma_measured if reading else None,
-                    "last_response_ms": st.last_response_ms,
-                    "error_count": st.error_count,
-                    "failing_s": self.collector.failing_for_s(key),
-                    "temp_c": self.poller.latest(key),
-                }
-            )
+        for key, name, unit_id, unit, reading in used:
+            st = collector.stats.get(key) or ModuleStats()
+            entry = {
+                "key": key,
+                "name": name,
+                "unit_id": unit_id,
+                "state": reading.state.value if reading else ChannelState.NO_RESPONSE.value,
+                "raw": reading.raw if reading else None,
+                "ma": reading.ma if reading else None,
+                "ma_measured": reading.ma_measured if reading else None,
+                "value": reading.value if reading else None,
+                "unit": unit,
+                "last_response_ms": st.last_response_ms,
+                "error_count": st.error_count,
+                "failing_s": collector.failing_for_s(key),
+            }
+            if key in cfg.temperature_modules:
+                entry["temp_c"] = self.poller.latest(key)
+            modules.append(entry)
         assigned = {t.w1_id: key for key, t in self.config.temperature.items() if t.module is None}
         try:
             found = self.temp_driver.list_sensors()

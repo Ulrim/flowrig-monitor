@@ -352,11 +352,20 @@ async function settingsTour(page) {
   // 타이머가 쌓이지 않는지: 칸을 여러 번 드나든 뒤 통신 점검 요청이 1초에 한 번꼴인지 센다
   for (let i = 0; i < 4; i++) { await page.settings("설치·점검", "통신 점검"); await page.settings("경보 기준", null); }
   await page.settings("설치·점검", "통신 점검");
-  await page.tapText("모듈 찾기·진단", ".spane");
+  check((await page.locator(".mod").count()) === 10, "모듈 1~10번이 다 보이지 않음");
+  await audit(page, "설정 통신 점검 모듈 1~10번");
+  await page.locator(".mod").nth(4).click();
+  await page.waitForSelector(".picker .opt");
+  await audit(page, "모듈의 센서 고르기");
+  await page.tapText("취소", ".picker");
+  await page.tapText("자세한 값", ".spane");
+  await page.waitForTimeout(1500);
+  await audit(page, "설정 통신 점검 자세한 값");
+  await page.tapText("문제 진단", ".spane");
   await page.waitForFunction(() => document.querySelectorAll(".finding").length > 0, null, { timeout: 20000 });
   await audit(page, "설정 통신 점검 모듈 찾기");
   check(/번/.test(await page.locator(".finder table").innerText()), "모듈 찾기 표가 비어 있음");
-  await page.tapText("지금 값", ".spane");
+  await page.tapText("자세한 값", ".spane");
   let calls = 0;
   const count = (r) => { if (r.url().endsWith("/api/diagnostics")) calls++; };
   page.on("request", count);

@@ -97,6 +97,22 @@ class TemperatureConfig(_Model):
     module: TemperatureModule | None = None
 
 
+class ExtraSensor(_Model):
+    """정해진 센서 말고 더 단 센서. 값은 통신 점검 화면에만 보이고 기록하지 않는다."""
+
+    unit_id: int = Field(ge=1, le=247)
+    name: str = Field(min_length=1, max_length=20)
+    unit: str = Field("", max_length=12)
+    min: float = 0.0  # 4 mA일 때의 값
+    max: float = 100.0  # 20 mA일 때의 값
+
+    @model_validator(mode="after")
+    def _check_range(self) -> ExtraSensor:
+        if self.max <= self.min:
+            raise ValueError("max는 min보다 커야 합니다")
+        return self
+
+
 class DisplayConfig(_Model):
     # 센서(TPS20, 0~10 kgf/cm²) 명판 단위에 맞춘다
     pressure_unit: Literal["bar", "kgf/cm2", "kPa"] = "kgf/cm2"
@@ -260,6 +276,7 @@ class Config(_Model):
     update: UpdateConfig = Field(default_factory=UpdateConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     pump: PumpConfig = Field(default_factory=PumpConfig)
+    extra_sensors: list[ExtraSensor] = Field(default_factory=list, max_length=10)
     sim: SimConfig = Field(default_factory=SimConfig)
 
     @property
@@ -312,6 +329,13 @@ class Config(_Model):
             if unit in seen:
                 raise ValueError(f"{seen[unit]}와 {key}의 모듈 번호(unit_id)가 {unit}로 같습니다")
             seen[unit] = key
+        for extra in self.extra_sensors:
+            if extra.unit_id in seen:
+                raise ValueError(
+                    f"{seen[extra.unit_id]}와 {extra.name}의 모듈 번호(unit_id)가 "
+                    f"{extra.unit_id}로 같습니다"
+                )
+            seen[extra.unit_id] = extra.name
         ids = [t.w1_id for t in self.temperature.values() if t.module is None]
         if len(ids) != len(set(ids)):
             raise ValueError("수온 센서 고유번호(w1_id)가 겹칩니다")
@@ -358,6 +382,7 @@ PUMP_GUARD_FIELDS = (
     "modbus_ai",
     "channels",
     "temperature",
+    "extra_sensors",
     "alarms",
     "pump",
 )
@@ -522,7 +547,55 @@ def config_file_data(config: Config) -> dict:
     for sensor in data["temperature"].values():
         if sensor["module"] is None:  # 쓰지 않으면 적지 않는다: 이전 판도 읽을 수 있다
             del sensor["module"]
+    if not data["extra_sensors"]:
+        del data["extra_sensors"]
     return data
+
+
+def assign_module(
+    config: Config, unit_id: int, key: str | None = None, extra: dict | None = None
+) -> Config:
+    """모듈 번호 하나에 어떤 센서가 달렸는지 정한 새 Config.
+
+    key는 정해진 센서(PT1·PT2·FT1·CT1·TT1·TT2), extra는 직접 적은 센서, 둘 다 없으면 쓰지 않음.
+    그 번호를 쓰던 센서는 key가 쓰던 번호로 옮긴다(서로 바뀐다).
+    """
+    data = config.model_dump(mode="json", by_alias=True)
+    channels, temps = data["channels"], data["temperature"]
+    if key is not None and key not in channels and key not in temps:
+        raise ConfigError(f"모르는 센서입니다: {key}")
+    data["extra_sensors"] = [e for e in data["extra_sensors"] if e["unit_id"] != unit_id]
+    before = None
+    if key in channels:
+        before = channels[key]["unit_id"]
+    elif key is not None and temps[key]["module"]:
+        before = temps[key]["module"]["unit_id"]
+
+    for name, ch in channels.items():
+        if ch["unit_id"] != unit_id or name == key:
+            continue
+        if key is None and extra is None:
+            raise ConfigError(
+                f"「{ch['name']}」 센서는 꼭 있어야 합니다. "
+                "다른 번호에서 이 센서를 고르면 옮겨집니다"
+            )
+        used = {c["unit_id"] for c in channels.values()} | {unit_id}
+        used |= {t["module"]["unit_id"] for t in temps.values() if t["module"]}
+        used |= {e["unit_id"] for e in data["extra_sensors"]}
+        ch["unit_id"] = before or next(n for n in range(1, 248) if n not in used)
+    for name, t in temps.items():
+        if t["module"] and t["module"]["unit_id"] == unit_id and name != key:
+            t["module"] = {**t["module"], "unit_id": before} if before else None
+
+    if key in channels:
+        channels[key]["unit_id"] = unit_id
+    elif key is not None:
+        limits = temps[key]["module"] or TemperatureModule().model_dump()
+        temps[key]["module"] = {**limits, "unit_id": unit_id}
+    elif extra is not None:
+        data["extra_sensors"].append({**extra, "unit_id": unit_id})
+        data["extra_sensors"].sort(key=lambda e: e["unit_id"])
+    return parse_config(data)
 
 
 def save_config(config: Config, path: str | os.PathLike) -> None:

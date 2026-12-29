@@ -243,7 +243,8 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `POST /api/sim/pump` | 모의 차단기의 고장 흉내(모의 모드의 본체만) |
 | `GET /api/diagnostics` | 모듈·수온 센서별 통신 상태, 수집 주기 통계 |
 | `GET /api/modules/scan` | 모듈 찾기의 진행과 마지막 결과(번호, 값, 문제와 할 일) |
-| `POST /api/modules/scan` | 연결된 변환 모듈 찾기와 문제 진단(`full`이면 247번까지). 시험 중이거나 펌프가 켜져 있으면 거절 |
+| `POST /api/modules/scan` | 연결된 변환 모듈 찾기와 문제 진단(1~10번, `full`이면 247번까지). 시험 중이거나 펌프가 켜져 있으면 거절 |
+| `POST /api/modules/assign` | 모듈 번호에 센서 정하기(`key` 또는 직접 적은 `extra`, 둘 다 없으면 쓰지 않음) |
 | `POST /api/modules/number` | 하나만 연결한 모듈의 번호 바꾸기(본체 화면에서만) |
 | `GET /api/network`, `GET /api/network/wifi`, `POST /api/network/wifi` | 랜선·와이파이 상태, 와이파이 찾기, 연결(본체만) |
 | `GET /api/cloud`, `POST /api/cloud/rotate-code` | 인터넷 저장 상태·연결 코드, 연결 코드 새로 받기(본체만) |
@@ -327,6 +328,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `alarms.dp_high_bar` | 0.980665 | 차압 높음 기준. 파일에는 bar로 적는다(= 1 kgf/cm²). 화면에서는 표시 단위로 고친다 |
 | `alarms.p_in_high_bar` | 4.903325 | 전단 압력 높음 기준. bar(= 5 kgf/cm²) |
 | `alarms.wire_break_mA` / `over_range_mA` | 3.6 / 21.0 | 단선·범위 초과 판정 전류 |
+| `extra_sensors` | 없음 | 정해진 센서 말고 더 단 센서의 목록(`unit_id`, `name`, `unit`, `min`, `max`). 통신 점검 화면에만 보이고 기록하지 않는다 |
 | `alarms.module_timeout_s` / `temp_timeout_s` | 5 / 10 | 모듈·수온 센서 무응답 경보까지의 시간(초) |
 | `pump.enabled` / `ieee_address` ★ | `false` / 빈 값 | 펌프 차단기 연결. **손으로 적지 않는다.** 설정 > 설치·점검 > 펌프 연결에서 연결하고 끊을 때 적힌다 |
 | `pump.stop_pressure_bar` / `stop_pressure_delay_s` | 3.432328 / 2 | 전단 압력이 이보다 높은 채 이어지면 멈춘다. bar(= 3.5 kgf/cm²) |
