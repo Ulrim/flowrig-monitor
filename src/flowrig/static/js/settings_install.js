@@ -113,25 +113,44 @@
       if (!ctx.alive()) return;
       const d = FR.makeDraft(ctx, cfg, {
         ask: "수온 센서 지정을 저장할까요?",
-        read: (c) => ({ TT1: c.temperature.TT1.w1_id, TT2: c.temperature.TT2.w1_id }),
-        write: (c, draft) => { c.temperature.TT1.w1_id = draft.TT1; c.temperature.TT2.w1_id = draft.TT2; },
-        changes: (orig, draft) => [["TT1", "필터 입구"], ["TT2", "저수조"]].filter(([k]) => orig[k] !== draft[k]).map(([k, label]) => `${label}: ${orig[k]} → ${draft[k]}`),
+        read: (c) => { const m = c.temperature.TT1.module; return { TT1: c.temperature.TT1.w1_id, TT2: c.temperature.TT2.w1_id, meter: !!m, unit: m ? m.unit_id : 4, min: m ? m.min : 0, max: m ? m.max : 50 }; },
+        write: (c, draft) => {
+          c.temperature.TT1.w1_id = draft.TT1;
+          c.temperature.TT2.w1_id = draft.TT2;
+          c.temperature.TT1.module = draft.meter ? { unit_id: draft.unit, min: draft.min, max: draft.max } : null;
+        },
+        changes: (orig, draft) => [
+          ...(orig.meter !== draft.meter ? [`필터 입구 수온: ${draft.meter ? `유량계(${draft.unit}번 모듈)` : "수온 센서"}에서 읽기`] : []),
+          ...(draft.meter ? [["min", "4 mA일 때"], ["max", "20 mA일 때"]].filter(([f]) => orig[f] !== draft[f]).map(([f, label]) => `${label}: ${orig[f]} → ${draft[f]} ℃`) : []),
+          ...[["TT1", "필터 입구"], ["TT2", "저수조"]].filter(([k]) => orig[k] !== draft[k]).map(([k, label]) => `${label}: ${orig[k]} → ${draft[k]}`)],
       });
       const draft = d.draft;
+      // 필터 입구 수온을 어디서 읽는가: 따로 단 센서(DS18B20) 또는 유량계의 출력(변환 모듈)
+      const source = h("div", { class: "seg" }), range = h("div", { class: "setrow" }), note = h("div", { class: "note" });
+      const field = (f, label) => FR.numField(`유량계 수온 — ${label} 값`, () => draft[f], (v) => { draft[f] = v; }, { unit: "℃", onChange: d.touch, changed: () => draft[f] !== d.orig[f] });
+      const drawSource = () => {
+        source.replaceChildren(...[[true, `유량계 (${draft.unit}번 모듈)`], [false, "수온 센서"]].map(([v, label]) => h("button", { class: (draft.meter === v ? "on" : "") + (draft.meter === v && v !== d.orig.meter ? " changed" : ""), onclick: () => { draft.meter = v; d.touch(); drawSource(); draw(); } }, label)));
+        range.hidden = !draft.meter;
+        note.textContent = draft.meter ? "수온은 유량계에 넣은 값과 같게 적으세요. 아래에서는 저수조 센서만 지정합니다." : "센서를 손으로 쥐면 그 센서의 수온이 오릅니다. 오르는 쪽을 보고 필터 입구와 저수조를 구분해 지정하세요.";
+      };
       const body = h("tbody");
       let last = null;
       const draw = () => {
         if (!last) return;
-        const ids = [...new Set([...last.temperature_sensors.filter((s) => s.present).map((s) => s.w1_id), draft.TT1, draft.TT2])].slice(0, 4);
+        const meter = draft.meter;
+        const now = h("span", { class: "num" }), m = last.modules.find((x) => x.key === "TT1");
+        now.textContent = !d.orig.meter ? "저장 뒤 표시" : m && m.temp_c !== null ? `지금 ${FR.fmt(m.temp_c, 1)} ℃` : m && m.state !== "no_response" ? FR.STATE_TEXT[m.state] : "응답 없음";
+        range.replaceChildren(h("span", {}, "4 mA일 때"), field("min", "4 mA일 때"), h("span", {}, "20 mA일 때"), field("max", "20 mA일 때"), h("span", { class: "grow" }), now);
+        const ids = [...new Set([...last.temperature_sensors.filter((s) => s.present).map((s) => s.w1_id), ...(meter ? [] : [draft.TT1]), draft.TT2])].slice(0, meter ? 3 : 4);
         const byId = Object.fromEntries(last.temperature_sensors.map((s) => [s.w1_id, s]));
         // 아직 저장하지 않은 지정에서는 서버가 그 센서의 값을 주지 않는다. 그럴 때는 '저장 뒤 표시'라고 알린다
         body.replaceChildren(...ids.map((id) => {
           const s = byId[id] || { present: false, temp_c: null };
-          const tag = draft.TT1 === id ? "필터 입구" : draft.TT2 === id ? "저수조" : "쓰지 않음";
+          const tag = !meter && draft.TT1 === id ? "필터 입구" : draft.TT2 === id ? "저수조" : "쓰지 않음";
           return h("tr", {}, h("td", {}, id, s.present ? "" : h("span", { class: "badge bad gap" }, "연결 안 됨")),
             h("td", {}, s.temp_c !== null ? `${FR.fmt(s.temp_c, 1)} ℃` : s.present && !s.assigned ? "저장 뒤 표시" : "--"),
-            h("td", { class: draft.TT1 === id || draft.TT2 === id ? "" : "muted" }, tag),
-            h("td", {}, h("button", { class: "btn", disabled: draft.TT1 === id, onclick: () => assign("TT1", id) }, "필터 입구로")),
+            h("td", { class: tag === "쓰지 않음" ? "muted" : "" }, tag),
+            meter ? null : h("td", {}, h("button", { class: "btn", disabled: draft.TT1 === id, onclick: () => assign("TT1", id) }, "필터 입구로")),
             h("td", {}, h("button", { class: "btn", disabled: draft.TT2 === id, onclick: () => assign("TT2", id) }, "저수조로")));
         }));
       };
@@ -143,8 +162,9 @@
         draw();
       };
       ctx.body.append(
-        h("div", { class: "note" }, "센서를 손으로 쥐면 그 센서의 수온이 오릅니다. 오르는 쪽을 보고 필터 입구와 저수조를 구분해 지정하세요."),
-        h("table", { class: "settable" }, h("thead", {}, h("tr", {}, h("th", {}, "센서 고유번호"), h("th", {}, "수온"), h("th", {}, "지정"), h("th", {}, ""), h("th", {}, ""))), body));
+        h("div", { class: "setrow" }, h("div", { class: "grow" }, "필터 입구 수온을 읽는 곳"), source), range, note,
+        h("table", { class: "settable" }, h("thead", {}, h("tr", {}, h("th", {}, "센서 고유번호"), h("th", {}, "수온"), h("th", {}, "지정"), h("th", {}, ""))), body));
+      drawSource();
       ctx.every(async () => { try { const r = await api.get("/api/diagnostics"); if (ctx.alive()) { last = r; draw(); } } catch (e) { /* 다음 주기에 다시 */ } }, 1500);
     },
   };
@@ -166,8 +186,12 @@
         line.textContent = e.message;
       }
     };
-    const setNumber = async (current, k) => {
-      const ch = cfg.channels[k];
+    const targets = () => {
+      const m = cfg.temperature.TT1.module;
+      return [...CH_KEYS.filter((k) => cfg.channels[k]).map((k) => ({ unit_id: cfg.channels[k].unit_id, name: cfg.channels[k].name, short: cfg.channels[k].name })),
+        { unit_id: m ? m.unit_id : 4, name: "유량계 수온", short: "수온" }].filter((t, i, all) => all.findIndex((x) => x.unit_id === t.unit_id) === i);
+    };
+    const setNumber = async (current, ch) => {
       hold = true;
       const ok = await Keyboard.confirmDialog({ message: `이 모듈을 ${ch.unit_id}번(${ch.name})으로 바꿀까요?`, sub: "다른 모듈의 초록 플러그(4칸)는 모두 뽑혀 있어야 합니다. 함께 꽂혀 있으면 같이 바뀔 수 있습니다.", ok: "바꾸기" });
       hold = false;
@@ -207,8 +231,8 @@
       const alone = answered.length === 1 && !r.modules.some((m) => m.broken.length) ? answered[0] : null;
       if (!FR.isLocal) change.replaceChildren(h("div", { class: "note" }, "모듈 번호는 장치 본체의 화면에서만 바꿀 수 있습니다."));
       else if (!alone || !cfg) change.replaceChildren(h("div", { class: "note" }, "모듈 번호를 바꾸려면 그 모듈의 초록 플러그만 꽂으세요."));
-      else change.replaceChildren(h("div", { class: "note" }, `${alone.unit_id}번 모듈의 번호 바꾸기`), ...CH_KEYS.filter((k) => cfg.channels[k] && cfg.channels[k].unit_id !== alone.unit_id).map((k) =>
-        h("button", { class: "btn", onclick: () => setNumber(alone.unit_id, k) }, `${cfg.channels[k].unit_id}번 ${cfg.channels[k].name}`)));
+      else change.replaceChildren(h("div", { class: "note" }, `${alone.unit_id}번 모듈의 번호 바꾸기`), ...targets().filter((t) => t.unit_id !== alone.unit_id).map((t) =>
+        h("button", { class: "btn", onclick: () => setNumber(alone.unit_id, t) }, `${t.unit_id}번 ${t.short}`)));
     };
     ctx.body.append(h("div", { class: "finder" },
       h("div", { class: "fcol" }, line, h("table", { class: "settable dense" }, h("thead", {}, h("tr", {}, h("th", {}, "번호"), h("th", {}, "센서"), h("th", {}, "전류 (mA)"), h("th", {}, "원시값"), h("th", {}, "상태"))), rows)),
@@ -270,6 +294,8 @@
       const HINT = { no_response: "변환 모듈의 전원과 통신선을 확인하세요", wire_break: "센서 배선과 커넥터를 확인하세요", over_range: "센서 범위와 배선을 확인하세요" };
       const VALUE = { PT1: "p_in_bar", PT2: "p_out_bar", FT1: "flow_lpm", CT1: "cond_us" };
       const NAME = { PT1: "전단 압력", PT2: "후단 압력", FT1: "유량", CT1: "전도도" };
+      let fromMeter = false;
+      api.get("/api/config").then((c) => { fromMeter = !!c.temperature.TT1.module; }).catch(() => {});
       ctx.body.append(
         h("div", { class: "note" }, "모든 줄이 「정상」이면 다음으로 넘어가세요. 「정상」이 아닌 줄은 오른쪽 안내를 따라 확인합니다."),
         h("table", { class: "settable dense" }, h("thead", {}, h("tr", {}, h("th", {}, "센서"), h("th", {}, "지금 값"), h("th", {}, "전류 (mA)"), h("th", {}, "상태"), h("th", { class: "left" }, "확인할 것"))), body));
@@ -284,7 +310,7 @@
           const ok = live.values[key] !== null;
           rows.push(h("tr", {}, h("td", {}, `${k} ${name}`), h("td", {}, `${FR.qtext(key, live.values[key])} ℃`), h("td", {}, "-"),
             h("td", {}, h("span", { class: "badge " + (ok ? "ok" : "bad") }, ok ? "정상" : "응답 없음")),
-            h("td", { class: "left muted" }, ok ? "" : "배선(3가닥)을 확인하고, 4단계에서 센서를 지정하세요")));
+            h("td", { class: "left muted" }, ok ? "" : k === "TT1" && fromMeter ? "유량계의 출력 2 설정과 모듈을 확인하세요" : "배선(3가닥)을 확인하고, 4단계에서 센서를 지정하세요")));
         }
         body.replaceChildren(...rows);
       }, 1000);

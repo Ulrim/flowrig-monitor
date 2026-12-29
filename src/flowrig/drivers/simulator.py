@@ -10,7 +10,7 @@ import random
 import time
 from collections.abc import Callable
 
-from flowrig.config import PRESSURE_KEYS, Config
+from flowrig.config import PRESSURE_KEYS, Config, TemperatureModule
 from flowrig.convert import from_bar
 from flowrig.drivers.base import AnalogInputDriver, DriverError, TemperatureDriver
 
@@ -101,6 +101,9 @@ class Simulator:
         return 4.0 + (value - ch.min) / (ch.max - ch.min) * 16.0
 
     def read_raw(self, unit_id: int) -> int:
+        for tag, module in self._cfg.temperature_modules.items():
+            if module.unit_id == unit_id:
+                return self._read_temp_module(tag, module)
         key = next((k for k, ch in self._cfg.channels.items() if ch.unit_id == unit_id), None)
         if key is None or key in self._cfg.sim.no_response:
             raise DriverError(f"국번 {unit_id} 모듈이 응답하지 않습니다 (모의)")
@@ -110,10 +113,20 @@ class Simulator:
         raw = round(ai.raw_offset + self.current_ma(key) * ai.raw_per_mA)
         return max(0, min(0xFFFF, raw))
 
+    def _read_temp_module(self, key: str, module: TemperatureModule) -> int:
+        if key in self._cfg.sim.temp_no_response:
+            raise DriverError(f"국번 {module.unit_id} 모듈이 응답하지 않습니다 (모의)")
+        ratio = (self._celsius(key) - module.min) / (module.max - module.min)
+        ai = self._cfg.modbus_ai
+        return max(0, min(0xFFFF, round(ai.raw_offset + (4.0 + 16.0 * ratio) * ai.raw_per_mA)))
+
     def read_celsius(self, w1_id: str) -> float:
         key = SIM_SENSORS.get(w1_id)
         if key is None or key in self._cfg.sim.temp_no_response:
             raise DriverError(f"수온 센서 {w1_id}가 응답하지 않습니다 (모의)")
+        return self._celsius(key)
+
+    def _celsius(self, key: str) -> float:
         t = self.elapsed()
         temp = TEMP_START_C + min(TEMP_RISE_C_PER_S * t, TEMP_RISE_MAX_C)
         if self._cfg.sim.temp_spike:

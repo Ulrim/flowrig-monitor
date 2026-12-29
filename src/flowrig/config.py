@@ -75,10 +75,26 @@ class ChannelConfig(_Model):
         return self
 
 
+class TemperatureModule(_Model):
+    """수온을 전류(4~20 mA)로 내보내는 기기를 변환 모듈로 읽을 때. 유량계의 출력 2가 그렇다."""
+
+    unit_id: int = Field(4, ge=1, le=247)
+    min: float = 0.0  # 4 mA일 때의 수온(℃)
+    max: float = 50.0  # 20 mA일 때의 수온(℃)
+
+    @model_validator(mode="after")
+    def _check_range(self) -> TemperatureModule:
+        if self.max <= self.min:
+            raise ValueError("max는 min보다 커야 합니다")
+        return self
+
+
 class TemperatureConfig(_Model):
     name: str
     w1_id: str
     offset: float = 0.0
+    # 있으면 w1_id 대신 이 모듈에서 읽는다. w1_id는 되돌릴 때 쓰도록 남겨 둔다
+    module: TemperatureModule | None = None
 
 
 class DisplayConfig(_Model):
@@ -256,6 +272,11 @@ class Config(_Model):
         return tuple(k for k in CHANNEL_KEYS if k in self.channels)
 
     @property
+    def temperature_modules(self) -> dict[str, TemperatureModule]:
+        """변환 모듈로 읽는 수온(유량계 출력). 없으면 빈 묶음."""
+        return {k: t.module for k in TEMPERATURE_KEYS if (t := self.temperature[k]).module}
+
+    @property
     def export_dir(self) -> Path:
         return self.data_dir / "export"
 
@@ -284,7 +305,14 @@ class Config(_Model):
                     f"채널 {seen[ch.unit_id]}와 {key}의 국번(unit_id)이 {ch.unit_id}로 같습니다"
                 )
             seen[ch.unit_id] = key
-        ids = [t.w1_id for t in self.temperature.values()]
+        for key, sensor in self.temperature.items():
+            if sensor.module is None:
+                continue
+            unit = sensor.module.unit_id
+            if unit in seen:
+                raise ValueError(f"{seen[unit]}와 {key}의 모듈 번호(unit_id)가 {unit}로 같습니다")
+            seen[unit] = key
+        ids = [t.w1_id for t in self.temperature.values() if t.module is None]
         if len(ids) != len(set(ids)):
             raise ValueError("수온 센서 고유번호(w1_id)가 겹칩니다")
         for field in ("wire_break", "over_range", "no_response"):
@@ -379,6 +407,11 @@ def calibration_changes(old: Config, new: Config) -> list[str]:
         changed += [
             f"{key}.{f}" for f in CHANNEL_CALIBRATION_FIELDS if getattr(a, f) != getattr(b, f)
         ]
+    changed += [
+        f"{key}.module"
+        for key in TEMPERATURE_KEYS
+        if old.temperature[key].module != new.temperature[key].module
+    ]
     return changed
 
 
@@ -486,6 +519,9 @@ def config_file_data(config: Config) -> dict:
     data = config.model_dump(mode="json", by_alias=True)
     if config.pump == PumpConfig():
         data.pop("pump")
+    for sensor in data["temperature"].values():
+        if sensor["module"] is None:  # 쓰지 않으면 적지 않는다: 이전 판도 읽을 수 있다
+            del sensor["module"]
     return data
 
 

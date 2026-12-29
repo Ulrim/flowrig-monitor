@@ -320,6 +320,7 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 | `channels.FT1.low_cut` | 없음(0.05 L/min) | 이보다 작은 유량은 0으로 본다 |
 | `temperature.<태그>` | | 태그는 `TT1`(필터 입구)·`TT2`(저수조) |
 | `temperature.<태그>.name` / `w1_id` / `offset` | / / 0.0 | 이름, DS18B20 고유번호(`28-...`), 보정값(℃) |
+| `temperature.<태그>.module` | 없음 | 있으면 `w1_id` 대신 변환 모듈로 읽는다(유량계의 수온 출력). `unit_id`(기본 4), `min`·`max`(4·20 mA일 때의 ℃, 기본 0·50) |
 | `display.pressure_unit` | `kgf/cm2` | 압력 표시 단위: `kgf/cm2`, `bar`, `kPa`. 화면, 경보 기준, CSV에 함께 적용 |
 | `alarms.temp_high_c` | 40.0 | 수온 높음 기준(℃) |
 | `alarms.flow_low_lpm` | 1.0 | 유량 낮음 기준(L/min), 시험 중에만 |

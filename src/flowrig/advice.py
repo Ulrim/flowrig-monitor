@@ -75,6 +75,12 @@ def alarm_advice(code: str, config: Config | None = None) -> str | None:
     if code.startswith("OVER_RANGE_"):
         return "센서가 잴 수 있는 범위를 넘었습니다. 실제 값이 높은지, 배선이 맞는지 확인하세요."
     if code.startswith("TEMP_COMM_"):
+        sensor = config.temperature.get(code[len("TEMP_COMM_") :]) if config is not None else None
+        if sensor is not None and sensor.module is not None:
+            return (
+                f"{sensor.module.unit_id}번 변환 모듈과 유량계의 출력 2(수온, 4~20 mA) 설정·배선을 "
+                "확인하세요. 설정 > 설치·점검 > 통신 점검에서 볼 수 있습니다."
+            )
         return "수온 센서의 배선(3가닥)이 빠지지 않았는지 확인하세요."
     if code.startswith("COMM_"):
         key = code[len("COMM_") :]

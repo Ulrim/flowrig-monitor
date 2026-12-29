@@ -1031,7 +1031,24 @@ class Runtime:
                     "failing_s": self.collector.failing_for_s(key),
                 }
             )
-        assigned = {t.w1_id: key for key, t in self.config.temperature.items()}
+        for key, module in self.config.temperature_modules.items():
+            st, reading = self.collector.stats[key], self.collector.temp_readings.get(key)
+            modules.append(
+                {
+                    "key": key,
+                    "name": self.config.temperature[key].name,
+                    "unit_id": module.unit_id,
+                    "state": reading.state.value if reading else ChannelState.NO_RESPONSE.value,
+                    "raw": reading.raw if reading else None,
+                    "ma": reading.ma if reading else None,
+                    "ma_measured": reading.ma_measured if reading else None,
+                    "last_response_ms": st.last_response_ms,
+                    "error_count": st.error_count,
+                    "failing_s": self.collector.failing_for_s(key),
+                    "temp_c": self.poller.latest(key),
+                }
+            )
+        assigned = {t.w1_id: key for key, t in self.config.temperature.items() if t.module is None}
         try:
             found = self.temp_driver.list_sensors()
         except Exception:

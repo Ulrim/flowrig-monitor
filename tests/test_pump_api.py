@@ -332,7 +332,7 @@ def other_value(value):
         texts = ["real", "sim", "28-0000000000ff", "0x00124b00000000aa", "tuya", "E", "bar", "kPa"]
         return [*texts, "/tmp/x", "https://x.example", value + "x"]
     if value is None:
-        return [1.0, "x"]
+        return [1.0, "x", {"unit_id": 9, "min": 0, "max": 50}]
     return [["PT1"], ["TT1"], []]
 
 
@@ -373,6 +373,7 @@ def test_no_setting_that_guards_the_pump_can_be_changed_from_another_device(scre
         "channels.PT1.zero",
         "temperature.TT1.offset",
         "temperature.TT1.w1_id",
+        "temperature.TT1.module",
         "alarms.temp_high_c",
         "sample_interval_s",
         "pump.stop_pressure_bar",

@@ -25,6 +25,14 @@ SILENT_TRIES = 2  # 쓰기로 한 번호가 조용할 때 불러 보는 횟수
 PAUSE_S = 0.03  # 사이사이 수집이 통신선을 쓰게 비켜 준다
 
 
+def _expected(config: Config) -> dict[int, tuple[str, str]]:
+    """쓰기로 한 번호 → (센서 태그, 이름). 모듈로 읽는 수온도 들어간다."""
+    out = {ch.unit_id: (key, ch.name) for key, ch in config.channels.items()}
+    for key, module in config.temperature_modules.items():
+        out[module.unit_id] = (key, config.temperature[key].name)
+    return out
+
+
 def _item(level: str, title: str, *steps: str) -> dict[str, Any]:
     return {"level": level, "title": title, "steps": list(steps)}
 
@@ -33,7 +41,9 @@ def diagnose(modules: list[dict[str, Any]], config: Config, last: int) -> list[d
     """찾은 결과로 무엇이 문제인지와 확인할 것을 급한 차례로 돌려준다."""
     found = {m["unit_id"]: m for m in modules if m["good"]}
     broken = [m["unit_id"] for m in modules if m["broken"]]
-    expected = {ch.unit_id: ch.name for ch in config.channels.values()}
+    expected = {unit: name for unit, (_, name) in _expected(config).items()}
+    from_meter = {config.channels["FT1"].unit_id}  # 유량계의 출력에 물린 모듈
+    from_meter |= {m.unit_id for m in config.temperature_modules.values()}
     missing = [u for u in expected if u not in found]
     strangers = [u for u in found if u not in expected]
     items: list[dict[str, Any]] = []
@@ -106,14 +116,21 @@ def diagnose(modules: list[dict[str, Any]], config: Config, last: int) -> list[d
                     "연결됐는지 확인하세요",
                     *(
                         ["유량계의 출력이 전류 출력(4~20 mA)으로 설정됐는지 확인하세요"]
-                        if name == getattr(config.channels.get("FT1"), "name", None)
+                        if unit in from_meter
                         else []
                     ),
                 )
             )
     if strangers and not missing:
         numbers = ", ".join(f"{u}번" for u in strangers)
-        items.append(_item("warn", f"쓰지 않는 {numbers} 모듈이 연결되어 있습니다"))
+        items.append(
+            _item(
+                "warn",
+                f"쓰지 않는 {numbers} 모듈이 연결되어 있습니다",
+                "유량계의 수온 출력을 연결한 것이면 설정 > 설치·점검 > 수온 센서 지정에서 "
+                "「유량계」를 고르세요",
+            )
+        )
     if not items:
         items.append(_item("ok", "모든 모듈이 제 번호로 대답하고, 센서 전류도 정상입니다"))
     return items
@@ -186,7 +203,7 @@ class ModuleScanner:
 
     def scan(self, last: int) -> list[dict[str, Any]]:
         cfg = self._config()
-        by_unit = {ch.unit_id: (key, ch) for key, ch in cfg.channels.items()}
+        by_unit = _expected(cfg)
         modules = []
         for unit in range(1, last + 1):
             if self._cancel.is_set():
@@ -206,7 +223,8 @@ class ModuleScanner:
                 time.sleep(PAUSE_S)
             if not good and not answers and unit not in by_unit:
                 continue
-            key, ch = by_unit.get(unit, (None, None))
+            key, name = by_unit.get(unit, (None, None))
+            ch = cfg.channels.get(key) if key else None
             ma = None
             if raw is not None:
                 ma = raw_to_ma(raw, cfg.modbus_ai)
@@ -215,7 +233,7 @@ class ModuleScanner:
                 {
                     "unit_id": unit,
                     "key": key,
-                    "name": ch.name if ch else None,
+                    "name": name,
                     "raw": raw,
                     "ma": ma,
                     "tries": tries,

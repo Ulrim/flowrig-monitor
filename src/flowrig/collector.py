@@ -15,10 +15,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from flowrig.config import CHANNEL_KEYS, TEMPERATURE_KEYS, Config
+from flowrig.config import (
+    CHANNEL_KEYS,
+    TEMPERATURE_KEYS,
+    ChannelConfig,
+    Config,
+    TemperatureModule,
+)
 from flowrig.convert import (
     NO_RESPONSE,
     ChannelReading,
+    ChannelState,
     convert_channel,
     cut_low,
     differential,
@@ -114,6 +121,8 @@ class TemperaturePoller:
 
     def poll_once(self) -> None:
         for key, sensor in self._cfg.temperature.items():
+            if sensor.module is not None:
+                continue  # 변환 모듈로 읽는 수온은 수집부가 put()으로 넣는다
             state = self._state[key]
             try:
                 value = self._driver.read_celsius(sensor.w1_id) + sensor.offset
@@ -126,6 +135,12 @@ class TemperaturePoller:
                 log.info("수온 센서 %s 정상으로 돌아옴", key)
             with self._lock:
                 state.value, state.read_at, state.failing = value, self._clock(), False
+
+    def put(self, key: str, value: float) -> None:
+        """다른 곳(변환 모듈)에서 읽은 수온을 최신값으로 둔다."""
+        with self._lock:
+            state = self._state[key]
+            state.value, state.read_at, state.failing = value, self._clock(), False
 
     def latest(self, key: str) -> float | None:
         """최신 수온. 읽은 적이 없거나 너무 오래되었으면 None."""
@@ -179,7 +194,9 @@ class Collector:
     detach: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
-        self.stats = {key: ModuleStats() for key in CHANNEL_KEYS}  # 안 쓰는 채널은 0으로 남는다
+        # 안 쓰는 채널은 0으로 남는다
+        self.stats = {key: ModuleStats() for key in (*CHANNEL_KEYS, *TEMPERATURE_KEYS)}
+        self.temp_readings: dict[str, ChannelReading] = {}  # 변환 모듈로 읽은 수온의 마지막 상태
         self._subscribers: list[Callable[[Sample], None]] = []
         self._total_l = 0.0
         self._total_lock = threading.Lock()
@@ -219,16 +236,37 @@ class Collector:
         응답 대기로 주기를 잡아먹지 않도록 한 번만 시도한다.
         """
         ch = self.config.channels[key]
+        raw = self._read_unit(key, ch.unit_id, self.config.modbus_ai.reads_per_sample, deadline)
+        if raw is None:
+            return NO_RESPONSE
+        return convert_channel(raw, ch, self.config.modbus_ai, self.config.alarms)
+
+    def _read_temperature(self, key: str, module: TemperatureModule, deadline: float) -> None:
+        """유량계가 전류로 내보내는 수온을 읽는다. 천천히 변하는 값이라 한 번만 읽는다."""
+        raw = self._read_unit(key, module.unit_id, 1, deadline)
+        if raw is None:
+            self.temp_readings[key] = NO_RESPONSE
+            return
+        ch = ChannelConfig(
+            name=key, unit_id=module.unit_id, min=module.min, max=module.max, unit="C"
+        )
+        reading = convert_channel(raw, ch, self.config.modbus_ai, self.config.alarms)
+        self.temp_readings[key] = reading
+        # 단선·범위 초과면 넣지 않는다: 잠시 뒤 수온이 빈 값이 되고 무응답 경보가 난다
+        if reading.state is ChannelState.OK and reading.value is not None:
+            self.temps.put(key, reading.value + self.config.temperature[key].offset)
+
+    def _read_unit(self, key: str, unit_id: int, times: int, deadline: float) -> float | None:
         st = self.stats[key]
         retries_left = 0 if st.failing_since is not None else 1
         raws: list[int] = []
         last_error: Exception | None = None
-        while len(raws) < self.config.modbus_ai.reads_per_sample:
+        while len(raws) < times:
             began = self.clock()
             if raws and began >= deadline:
                 break  # 시간 예산 소진: 읽은 만큼만 평균
             try:
-                raws.append(self.ai.read_raw(ch.unit_id))
+                raws.append(self.ai.read_raw(unit_id))
                 st.last_response_ms = (self.clock() - began) * 1000.0
             except Exception as exc:  # 드라이버의 어떤 오류든 이 채널의 실패로 처리
                 st.error_count += 1
@@ -239,12 +277,12 @@ class Collector:
         if not raws:
             if st.failing_since is None:
                 st.failing_since = self.clock()
-                log.warning("모듈 %s(국번 %d) 무응답: %s", key, ch.unit_id, last_error)
-            return NO_RESPONSE
+                log.warning("모듈 %s(국번 %d) 무응답: %s", key, unit_id, last_error)
+            return None
         if st.failing_since is not None:
             st.failing_since = None
-            log.info("모듈 %s(국번 %d) 응답 회복", key, ch.unit_id)
-        return convert_channel(sum(raws) / len(raws), ch, self.config.modbus_ai, self.config.alarms)
+            log.info("모듈 %s(국번 %d) 응답 회복", key, unit_id)
+        return sum(raws) / len(raws)
 
     def run_cycle(self) -> Sample:
         """모듈을 차례로 읽고 Sample을 만든다. 하나가 실패해도 나머지는 계속 읽는다."""
@@ -256,6 +294,8 @@ class Collector:
         for i, key in enumerate(keys):
             deadline = began + budget * (i + 1) / len(keys)
             readings[key] = self._read_channel(key, deadline)
+        for key, module in cfg.temperature_modules.items():
+            self._read_temperature(key, module, began + budget)
 
         def pressure(key: str) -> float | None:
             value = readings[key].value
