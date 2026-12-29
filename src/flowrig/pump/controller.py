@@ -5,16 +5,34 @@
   상태를 묻는다. 저장 파일·디스크·바깥 명령을 절대 건드리지 않는다(SD 카드가 느려도 멈추지 않게).
 - flowrig-pump-push: 경보 판정과 화면 알림. 저장 파일을 건드리지 않아, 저장이 막혀도 제때 알린다.
 - flowrig-pump-log: 기록·경보 저장·연결 설정 확인·시험 마무리처럼 느릴 수 있는 일.
-- flowrig-pump-mqtt: 통신(transport).
+- flowrig-pump-mqtt: 통신(transport). 소켓과 paho는 이 스레드만 만진다.
+- flowrig-pump-guard: 상태 잠금이 영영 풀리지 않는지 본다(아래 '잠금이 풀리지 않을 때').
 
-잠금(_lock) 안에서는 상태 계산과 명령 내보내기만 한다. 기다림·저장은 하지 않는다. 그래서 끄기는
-켜짐을 기다리는 요청이나 저장에 막히지 않는다. 그래도 잠금을 얻지 못하면 끄기를 그냥 내보낸다.
+잠금의 차례(여기 한 곳에만 적는다). 앞의 것을 쥔 채 뒤의 것을 얻을 수 있고, 거꾸로는 안 된다.
+  1. Recorder.changing    시험의 시작·이어서 하기·끝내기를 한 번에 하나만
+  2. PumpController._op   켜기·연결하기·확인을 한 번에 하나만(얻지 못하면 기다리지 않고 거절한다)
+  3. _timer_io            타이머를 걸었다는 표시를 적고 지우는 동안
+  4. Recorder의 나머지 잠금과 저장 파일(Storage)의 잠금
+  5. PumpController._lock 상태 잠금
+시험을 시작할 때는 _op를 쥔 채 changing을 얻는다. 시험을 끝내는 쪽은 _op를 쓰지 않으므로 엇갈리지
+않는다. 상태 잠금을 쥔 동안에는 계산과 '보낼 줄에 넣기'만 한다: 저장 파일·소켓·다른 스레드를
+기다리지 않고, 다른 잠금도 얻지 않는다. 그래서 끄기는 켜짐을 기다리는 요청, 느린 저장, 막힌
+통신에 막히지 않는다. 통신 스레드는 콜백 안에서 상태 잠금을 기다릴 수 있지만, 상태 잠금을 쥔
+쪽이 통신 스레드를 기다리는 일은 없다.
+
+잠금이 풀리지 않을 때(있어서는 안 되는 일이지만, 그때도 펌프는 꺼져야 한다)
+- 끄기 요청은 0.5초만 기다리고, 쓰던 연결과 상관없는 새 연결로 끄기를 보낸다.
+- 10초 동안 풀리지 않으면 그 끄기를 한 번 더 보내고 프로그램을 끝낸다. 중계가 유언(끄기)을 내보내고
+  systemd가 끄기를 보낸 뒤 프로그램을 다시 시작한다. 펌프를 연결하지 않았으면 하지 않는다.
+  프로그램이 통째로 멈춰 있던 시간(전체 일시 정지 등)은 이 10초에 넣지 않는다.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -35,10 +53,16 @@ log = logging.getLogger(__name__)
 
 CLIENT_ID = "flowrig"  # 늘 같은 이름을 쓴다(다시 붙을 때 옛 유언이 새 연결보다 먼저 나가게)
 KV_DEVICE = "pump_device"
+KV_TIMER = "pump_timer_armed"  # 타이머 확인에서 건 타이머가 아직 차단기에 남아 있을 수 있다
 LOCK_WAIT_S = 0.5
+DIRECT_WAIT_S = 1.0  # 새 연결로 보낸 끄기의 결과를 기다리는 시간
+LAST_OFF_S = 5.0  # 프로그램을 끝내기 전에 끄기를 보내는 데 쓰는 시간
+EXIT_STUCK = 70
 PRESSURE_LABEL = {"kgf/cm2": "kgf/cm²"}
 CHECKING = ("checking", "차단기 통신을 확인하는 중입니다.")
 HAND_OFF = "차단기 손잡이를 직접 내리세요"
+ENDING = "프로그램을 끝내는 중입니다."
+LOCK_TRIES = 10  # 잠금을 포기하기까지 나누어 기다리는 횟수
 _TRIP_REASON = {
     "samples_stale": "측정값이 들어오지 않습니다",
     "pressure": "전단 압력이 정지 기준보다 높습니다",
@@ -126,6 +150,27 @@ class Hooks:
     in_test: Callable[[Sample], bool] = lambda sample: False  # 이 값이 지금 시험의 것인가
 
 
+class _DirectOff:
+    """새 연결로 보내는 끄기 하나. 보내는 동안 부른 쪽이 붙잡히지 않게 따로 돈다."""
+
+    def __init__(self, transport: Transport, topic: str, payload: str, cause: str) -> None:
+        self.ok = False
+        self.done = threading.Event()
+
+        def run() -> None:
+            try:
+                self.ok = transport.send_once(topic, payload)
+            finally:
+                self.done.set()
+            log.error(
+                "펌프 상태 잠금을 얻지 못해 새 연결로 끄기를 %s (%s)",
+                "보냈습니다" if self.ok else "보냈지만 전해진 것을 확인하지 못했습니다",
+                CAUSE_TEXT.get(cause, cause),
+            )
+
+        threading.Thread(target=run, name="flowrig-pump-direct", daemon=True).start()
+
+
 class PumpController:
     def __init__(
         self,
@@ -147,6 +192,19 @@ class PumpController:
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._op = threading.Lock()  # 켜기·연결하기·확인처럼 한 번에 하나만 하는 일
+        self._timer_io = threading.Lock()
+        self._timer_saved = False
+        # 끄기를 부탁받을 때마다 바뀐다(잠금 없이 읽고 쓴다). 줄에서 기다리던 켜기를 버리는 데 쓴다
+        self._off_count = itertools.count(1)
+        self._off_asked = 0
+        self._off_at: dict[str, float] = {}  # 까닭마다 끄기를 마지막으로 부탁받은 때(잠금 없이)
+        self._ending = False  # 프로그램이 끝나는 중이다. 되돌리지 않으며, 잠금 없이 켠다
+        self._owed: deque[tuple[str, float | None, float | None]] = deque(maxlen=20)
+        self._direct: _DirectOff | None = None
+        # 시험을 끝내고 저장하는 중이면 비어 있지 않다(누름과 자동 마침이 겹치면 둘). 잠금 없이
+        # 넣고 뺀다: 상태 잠금이 막혀 있어도 시험 종료가 끄기를 보내는 데까지는 가야 한다
+        self._closing: deque[bool] = deque()
+        self._die: Callable[[int], None] = os._exit
         self._started = clock()
         self.core = self._new_core()
         self.interlocks = Interlocks()
@@ -209,12 +267,18 @@ class PumpController:
 
     def open(self) -> None:
         """통신과 감시를 켠다(차단기를 연결하기 전의 '연결하기' 화면에서도 부른다)."""
+        if self.is_open:
+            return
+        record, armed = self._read_record(), self._read_timer()
         with self._lock:
             if self.is_open:
                 return
-            self._load_record()
+            self.record = record
             self.core = self._new_core()
             self._apply_record()
+            self._timer_saved = armed
+            if armed:  # 지난 실행이 타이머를 건 채 끝났다. 언제 걸었는지 모르므로 처음부터 센다
+                self.core.guard_timer(self._clock())
             self.interlocks = Interlocks()
             self._heartbeat = self._clock()
             self._last_round = None
@@ -226,6 +290,7 @@ class PumpController:
             threading.Thread(target=self._supervise, name="flowrig-pump", daemon=True),
             threading.Thread(target=self._notify, name="flowrig-pump-push", daemon=True),
             threading.Thread(target=self._housekeep, name="flowrig-pump-log", daemon=True),
+            threading.Thread(target=self._guard_lock, name="flowrig-pump-guard", daemon=True),
         ]
         for t in self._threads:
             t.start()
@@ -236,7 +301,7 @@ class PumpController:
             return True
         ok = True
         if self.enabled:
-            self.set_hold("프로그램을 끝내는 중입니다.", None)
+            self.set_hold(ENDING, None)
             self.request_off("program_stop")
             with self._lock:
                 worth = self.core.link_ok or self.core.maybe_on
@@ -267,10 +332,13 @@ class PumpController:
 
     def reopen(self) -> None:
         """연결한 차단기가 바뀌었다. 상태를 처음부터(모름) 다시 확인한다."""
+        record = self._read_record()
         with self._lock:
             up, bridge = self.core.broker_up, self.core.bridge_up
+            timer_until = self.core.timer_until
+            self.record = record
             self.core = self._new_core()
-            self._load_record()
+            self.core.timer_until = timer_until
             self._apply_record()
             self.interlocks = Interlocks()
             self._memory, self._memory_seen = {"state": "checking"}, None
@@ -280,7 +348,8 @@ class PumpController:
 
     # --- 연결한 차단기의 기록(kv) ----------------------------------------------------
 
-    def _load_record(self) -> None:
+    def _read_record(self) -> dict[str, Any]:
+        """저장 파일에서 읽는다. 상태 잠금을 쥐고 부르지 않는다."""
         ieee = self.cfg.pump.ieee_address
         try:
             data = json.loads(self.hooks.kv_get(KV_DEVICE) or "{}")
@@ -291,7 +360,14 @@ class PumpController:
             data = {"ieee": ieee}
             if self.cfg.mode == "sim":
                 data["check"] = "passed"  # 모의 모드에서 설정 파일로 켠 경우
-        self.record = data
+        return data
+
+    def _read_timer(self) -> bool:
+        try:
+            return bool(self.hooks.kv_get(KV_TIMER))
+        except Exception:
+            log.exception("차단기 타이머를 걸어 두었는지 읽지 못했습니다. 걸려 있다고 봅니다")
+            return True
 
     def save_record(self, **changes: Any) -> None:
         with self._lock:
@@ -307,16 +383,54 @@ class PumpController:
         self.core.deadman_unit_s = unit
         self.core.has_power = bool(self.record.get("has_power", self.cfg.mode == "sim"))
 
+    # --- 타이머 확인에서 건 타이머 -----------------------------------------------------
+
+    def arm_timer(self, raw: int, wanted: Callable[[], bool]) -> bool:
+        """타이머 확인에서 타이머를 건다. 보내지 않았으면 False.
+
+        걸었다는 것을 먼저 적어 둔다. 그래서 확인을 그만두거나 프로그램이 죽어도, 타이머가 틀림없이
+        끝날 때까지는 저절로 켜진 펌프를 끄고 켜기를 받지 않는다. 적지 못하면 걸지도 않는다.
+        """
+        with self._timer_io:
+            with self._lock:
+                self.core.guard_timer(self._clock())
+            self.hooks.kv_set(KV_TIMER, "1")
+            self._timer_saved = True
+            with self._lock:
+                if not wanted():
+                    return False
+                self.core.guard_timer(self._clock())  # 적는 데 걸린 시간은 치지 않는다
+                return self._send([Action("timer", raw)])
+
+    def _forget_timer(self) -> None:
+        """건 타이머가 틀림없이 끝났으면 적어 둔 것을 지운다."""
+        if not self._timer_saved:
+            return
+        with self._timer_io:
+            with self._lock:
+                if self.core.timer_left(self._clock()) > 0:
+                    return
+            self.hooks.kv_set(KV_TIMER, "")
+            self._timer_saved = False
+        self._changed()
+
     # --- 통신 --------------------------------------------------------------------
 
     def _send(self, actions: list[Action]) -> bool:
-        """잠금 안에서 부른다. 보내지 못한 것이 있으면 False."""
+        """잠금 안에서 부른다. 보낼 줄에 넣기만 한다. 넣지 못한 것이 있으면 False."""
         ok = True
         if self._transport is None or not self.enabled:
             return False
+        core, mine, asked = self.core, self.core.generation, self._off_asked
+
+        def still() -> bool:
+            """켜기가 나가기 직전: 그 뒤로 끄기 요청도, 상태가 바뀐 일도 없었는가."""
+            return self.core is core and core.generation == mine and self._off_asked == asked
+
         for action in actions:
             topic, payload, qos = zigbee.action_message(action, self.base, self.device)
-            if not self._transport.publish(topic, payload, qos):
+            late = still if action.kind in ("on", "timer") else None
+            if not self._transport.publish(topic, payload, qos, late):
                 ok = False
         return ok
 
@@ -414,10 +528,18 @@ class PumpController:
 
     def _changed(self) -> None:
         """상태가 바뀌었으면 기다리는 쪽을 깨우고 기록·화면 알림을 맡긴다."""
+        said: list[str] = []
+        try:
+            self._see_change(said)
+        finally:
+            for detail in said:  # 로그를 쓰느라 기다릴 수 있으므로 잠금 밖에서 적는다
+                log.warning("%s", detail)
+
+    def _see_change(self, said: list[str]) -> None:
         with self._lock:
             core, now = self.core, self._clock()
             while core.events:
-                self._note(*core.events.pop(0))
+                said.append(self._note(*core.events.pop(0)))
             key = (
                 core.state(now),
                 core.activity(now),
@@ -426,6 +548,7 @@ class PumpController:
                 core.latched and (core.latched.cause, core.latched.at),
                 core.link_ok,
                 self.test and self.test.end,
+                bool(self._closing),
                 self._setup_problem,
                 self._memory.get("state"),
             )
@@ -439,7 +562,7 @@ class PumpController:
         self._push_wake.set()
         self._log_wake.set()
 
-    def _note(self, kind: str, cause: str) -> None:
+    def _note(self, kind: str, cause: str) -> str:
         """상태 기계의 사건을 기록할 문장으로 바꿔 둔다(저장은 다른 스레드가 한다)."""
         text = CAUSE_TEXT.get(cause, cause)
         stop = self.core.last_stop
@@ -460,8 +583,8 @@ class PumpController:
             detail = "프로그램을 시작할 때 켜져 있던 펌프를 껐습니다"
         else:
             detail = f"펌프: {kind} {text}"
-        log.warning("%s", detail)
         self._events.append(("pump", detail))
+        return detail
 
     def note(self, detail: str) -> None:
         """기록에 한 줄 남긴다(저장이 막혀 있어도 기다리지 않는다)."""
@@ -470,20 +593,18 @@ class PumpController:
 
     # --- 명령 --------------------------------------------------------------------
 
+    # 값 하나를 읽을 뿐이므로 잠금을 기다리지 않는다
     @property
     def confirmed_off(self) -> bool:
-        with self._lock:
-            return self.core.confirmed_off
+        return self.core.confirmed_off
 
     @property
     def confirmed_on(self) -> bool:
-        with self._lock:
-            return self.core.confirmed_on
+        return self.core.confirmed_on
 
     @property
     def generation(self) -> int:
-        with self._lock:
-            return self.core.generation
+        return self.core.generation
 
     def request_off(
         self, cause: str, value: float | None = None, threshold: float | None = None
@@ -494,11 +615,14 @@ class PumpController:
         """
         if not self.is_open or not self.enabled:
             return False
+        self._off_at[cause] = self._clock()  # 이보다 먼저 누른 켜기는 이제 받지 않는다
+        self._off_asked = next(self._off_count)  # 줄에서 기다리는 켜기는 이제 나가지 않는다
         if not self._lock.acquire(timeout=LOCK_WAIT_S):
-            # 다른 스레드가 잠금을 쥔 채 멈췄다. 순서를 따지지 않고 끄기부터 보낸다
-            log.error("펌프 상태 잠금을 얻지 못해 끄기를 바로 보냅니다 (%s)", cause)
-            return self._raw_off()
+            # 다른 스레드가 잠금을 쥔 채 멈췄다. 쓰던 연결도 막혀 있을 수 있으므로 새 연결로 끈다
+            self._owed.append((cause, value, threshold))
+            return self._direct_off(cause)
         try:
+            self._owed.clear()  # 지금 하는 끄기가 대신한다
             sent = self._send(self.core.request_off(self._clock(), cause, value, threshold))
         except Exception:
             log.exception("끄기 처리 오류. 끄기를 바로 보냅니다")
@@ -509,9 +633,74 @@ class PumpController:
         self._wake.set()
         return sent and self.core.link_ok
 
+    def off_asked_since(self, at: float, but: str | None = None) -> bool:
+        """at 뒤에 끄기를 부탁받았는가(but은 셈에서 뺄 까닭)? 끄기가 하던 일을 앞지르게 한다."""
+        return any(t >= at for cause, t in list(self._off_at.items()) if cause != but)
+
+    def end_soon(self) -> None:
+        """프로그램이 곧 끝난다: 이제부터 켜기를 받지 않고, 바로 끈다.
+
+        열린 요청이 끝나기를 기다린 뒤에야 close가 불리므로, 그사이 들어온 켜기를 여기서 막는다.
+        표시를 먼저 한다. 그 전에 받은 켜기는 바로 뒤의 끄기가 앞지른다.
+        """
+        self._ending = True
+        if not self.is_open:
+            return
+        self.request_off("program_stop")
+        self.set_hold(ENDING, None)
+
     def _raw_off(self) -> bool:
         topic, payload, qos = zigbee.action_message(Action("off"), self.base, self.device)
         return self.publish_raw(topic, payload, qos)
+
+    def _direct_off(self, cause: str, wait_s: float = DIRECT_WAIT_S) -> bool:
+        """상태 잠금 없이, 새 연결로 끄기를 보낸다. 중계가 받은 것을 확인했으면 True."""
+        transport = self._transport
+        if transport is None:
+            return False
+        going = self._direct
+        if going is None or going.done.is_set():
+            topic, payload, _ = zigbee.action_message(Action("off"), self.base, self.device)
+            going = self._direct = _DirectOff(transport, topic, payload, cause)
+        return going.done.wait(wait_s) and going.ok
+
+    def _pay_owed(self, now: float) -> None:
+        """잠금을 얻지 못해 상태에 적지 못한 끄기를 이제 처리한다(잠금 안에서 부른다)."""
+        while self._owed:
+            cause, value, threshold = self._owed.popleft()
+            self._send(self.core.request_off(now, cause, value, threshold))
+
+    def _guard_lock(self) -> None:
+        """상태 잠금이 영영 풀리지 않으면 프로그램을 끝낸다(맨 위 설명 참조)."""
+        dead, waited = self.timing.lock_dead_s, 0.0
+        step = dead / LOCK_TRIES
+        while not self._stop.is_set():
+            began = self._clock()
+            if self._lock.acquire(timeout=step):
+                self._lock.release()
+                waited = 0.0
+                self._stop.wait(self.timing.loop_s)
+                continue
+            # 부탁한 것보다 오래 걸렸으면 프로그램이 통째로 멈춰 있었다. 그 시간은 치지 않는다
+            waited += min(self._clock() - began, step)
+            if waited < dead * 0.99:
+                continue
+            waited = 0.0
+            stuck = self._clock() - self._heartbeat > self.timing.heartbeat_s
+            if stuck and self.enabled and not self._stop.is_set():
+                # 로그를 쓰는 길까지 막혀 있어도 끝낼 수 있게 따로 시키고 잠시만 기다린다
+                last = threading.Thread(target=self._last_words, daemon=True)
+                last.start()
+                last.join(LAST_OFF_S + 1)
+                self._die(EXIT_STUCK)
+                return
+
+    def _last_words(self) -> None:
+        self._direct_off("supervisor", LAST_OFF_S)
+        log.critical(
+            "펌프 상태 잠금이 %g초 넘게 풀리지 않습니다. 끄기를 보내고 프로그램을 다시 시작합니다",
+            self.timing.lock_dead_s,
+        )
 
     def wait_off(self, timeout: float) -> bool:
         end = time.monotonic() + timeout
@@ -541,26 +730,40 @@ class PumpController:
         volume_target: bool | None = None,
         in_operation: bool = False,
         checking: bool = False,
+        wanted: Callable[[], bool] = lambda: True,
     ) -> int:
         """켜고, 차단기가 켜졌다고 알려 올 때까지 기다린다. 이미 켜져 있으면 그대로 돌아온다.
 
         돌려주는 번호(generation)는 '그 뒤로 끄라는 요청이 있었나'를 알아보는 데 쓴다.
+        wanted는 켜기를 보내기 직전에 묻는다. 거짓이면(그사이 그만두었으면) 켜지 않는다.
+        requested_at(켜기를 누른 때) 뒤에 끄기 요청이 있었으면, 아직 켜지 않았더라도 켜지 않는다:
+        켜기가 저장이나 다른 요청을 기다리는 동안 누른 「펌프 정지」가 이긴다.
         """
+        pressed_at = self._clock() if requested_at is None else requested_at
         if not self.enabled or not self.is_open:
             raise PumpError("펌프가 연결되어 있지 않습니다.", "pump_not_configured")
         if not in_operation:
             self.begin_operation()
         try:
-            return self._turn_on(cause, requested_at, volume_target, checking)
+            return self._turn_on(cause, requested_at, pressed_at, volume_target, checking, wanted)
         finally:
             if not in_operation:
                 self.end_operation()
 
     def _turn_on(
-        self, cause: str, requested_at: float | None, volume_target: bool | None, checking: bool
+        self,
+        cause: str,
+        requested_at: float | None,
+        pressed_at: float,
+        volume_target: bool | None,
+        checking: bool,
+        wanted: Callable[[], bool],
     ) -> int:
         with self._cond:
             core = self.core
+            self._pay_owed(self._clock())
+            if not wanted() or self.off_asked_since(pressed_at):
+                raise PumpError("끄기 요청이 있어 펌프를 켜지 않았습니다.", "pump_on_cancelled")
             if core.confirmed_on:
                 return core.generation
             now = self._clock()
@@ -607,21 +810,39 @@ class PumpController:
 
     def set_hold(self, reason: str, seconds: float | None) -> None:
         with self._lock:
-            self.core.hold = reason
-            self._hold_until = None if seconds is None else self._clock() + seconds
+            forever = self._ending or seconds is None
+            self.core.hold = ENDING if self._ending else reason
+            self._hold_until = None if forever else self._clock() + seconds
 
     def release_hold(self) -> None:
         with self._lock:
-            self.core.hold, self._hold_until = None, None
+            self.core.hold, self._hold_until = ENDING if self._ending else None, None
+
+    def refuse_while_timer(self, cause: str) -> None:
+        """타이머 확인에서 건 타이머가 남아 있으면 끄기만 하고 거절한다.
+
+        그 타이머가 끝나며 펌프를 켤 수 있다. 이 프로그램이 지켜보지 않게 되는 일(연결 끊기, 장치
+        끄기)은 확실히 끝난 뒤에만 한다. 길어도 timer_hold_s다.
+        """
+        with self._lock:
+            left = self.core.timer_left(self._clock())
+        if left > 0:
+            self.request_off(cause)
+            raise PumpError(
+                "차단기 자체 타이머 확인에서 건 타이머가 끝나기를 기다립니다. 그동안 펌프가 저절로 "
+                f"켜지지 않는지 지켜봐야 합니다. {max(1, round(left))}초 뒤에 다시 누르세요.",
+                "pump_timer_wait",
+            )
 
     def make_safe(self, what: str, confirm: bool, hold_s: float = 120.0) -> None:
         """장치를 다시 시작하거나 끄기 전에: 켜기를 막고, 끄고, 꺼짐을 확인한다.
 
         확인하지 못하면 PumpError(pump_not_confirmed). 그 안내를 받은 뒤 confirm으로 다시
-        부른 경우에만 확인 없이 넘어간다.
+        부른 경우에만 확인 없이 넘어간다. 걸어 둔 타이머가 남아 있으면 confirm이라도 거절한다.
         """
         if not self.enabled or not self.is_open:
             return
+        self.refuse_while_timer("system")
         self.set_hold(f"{what} 중입니다.", hold_s)
         if self.confirmed_off:
             return
@@ -714,6 +935,7 @@ class PumpController:
                 self._send(self.core.on_link(now, broker_up=transport.alive()))
             if not self.enabled:
                 return
+            self._pay_owed(now)
             core, pump = self.core, self.cfg.pump
             core.min_off_s, core.running_w = pump.min_off_s, pump.running_w
             if self._hold_until is not None and now >= self._hold_until:
@@ -766,7 +988,12 @@ class PumpController:
 
     def _check_targets(self, now: float, sample: Sample | None) -> None:
         run = self.test
-        if run is None or not self.core.confirmed_on:
+        if not self.core.confirmed_on:
+            return
+        if self._closing:
+            self._send(self.core.request_off(now, "test_end"))  # 끝내는 시험이다. 켜 두지 않는다
+            return
+        if run is None:
             return
         if run.end is not None:
             # 목표에 닿은 시험을 아직 닫지 못했다(저장이 늦는 등). 그사이 켜지면 다시 끈다
@@ -811,6 +1038,7 @@ class PumpController:
                 return
             for work in (
                 self._verify,
+                self._forget_timer,
                 self._flush_events,
                 self._flush_alarms,
                 self._finish,
@@ -1012,11 +1240,15 @@ class PumpController:
             if self.core.phase is Phase.ON:
                 return []
             out = list(self.core.on_blockers(now))
+            if self._ending and self.core.hold is None:
+                out.insert(0, ("hold", ENDING))
             codes = {c for c, _ in out}
             if self._setup_problem is not None and "link" not in codes:
                 out.append(self._setup_problem)
             if self.test is not None and self.test.end is not None:
                 out.append(("finishing", "목표에 도달해 시험을 마치는 중입니다."))
+            elif self._closing:
+                out.append(("finishing", "시험을 끝내고 저장하는 중입니다."))
             if self.cfg.sample_interval_s > PUMP_MAX_SAMPLE_INTERVAL_S:
                 out.append(
                     (
@@ -1141,8 +1373,7 @@ class PumpController:
 
     @property
     def stop_failed(self) -> bool:
-        with self._lock:
-            return self.enabled and self.is_open and self.core.stop_fail
+        return self.enabled and self.is_open and self.core.stop_fail
 
     def timer_state(self) -> str:
         """차단기 자체 타이머: supported | unsupported | unknown. 정말 쓰고 있을 때만 supported."""
@@ -1249,12 +1480,26 @@ class PumpController:
             self._saved_at = self._clock()
         self._changed()
 
-    def end_test(self) -> TestRun | None:
+    def begin_closing(self) -> None:
+        """시험을 끝내기 시작했다. end_closing까지 켜기를 받지 않고, 저절로 켜지면 끈다.
+
+        이 바로 뒤에 끄기를 보낸다. 그래서 앞서 받은 켜기는 그 끄기가 앞지른다.
+        """
+        self._closing.append(True)
+
+    def end_closing(self) -> None:
+        """시험이 저장되었거나, 저장하지 못해 시험이 이어진다."""
+        self._closing.pop()
+        self._changed()
+
+    def end_test(self, run: TestRun) -> None:
+        """이 시험이 끝나 저장되었다."""
         with self._lock:
-            run, self.test = self.test, None
-            if run is not None and self.core.phase is not Phase.ON:
+            if self.test is not run:
+                return
+            self.test = None
+            if self.core.phase is not Phase.ON:
                 self._ended, self._ended_saved = run, True
                 if self.core.stop_fail and not run.unconfirmed:
                     run.unconfirmed, self._ended_saved = True, False
         self._changed()
-        return run

@@ -17,6 +17,7 @@
       if (!ctx.alive()) return;
       const pu = cfg.display.pressure_unit, pl = FR.P_LABEL[pu], pf = FR.P_FACTOR[pu];
       const alarms = cfg.alarms;
+      const noTemp = ["TT1", "TT2"].every((k) => (cfg.unused_sensors || []).includes(k)); // 고온 정지가 볼 센서가 없다
       const tempText = (v) => (v === null ? `경보 기준 따름 (${alarms.temp_high_c} ℃)` : `${v} ℃`);
       const LABEL = {
         stop_pressure_bar: ["전단 압력", (v) => `${r4(v * pf)} ${pl}`], stop_pressure_delay_s: ["압력이 높은 채 이어지는 시간", (v) => `${v}초`],
@@ -49,7 +50,7 @@
         () => [
           row("전단 압력 높음", v.stop_pressure_bar >= PUMP_MAX_BAR ? h("span", { class: "warn" }, `이 펌프는 ${r4(PUMP_MAX_BAR * pf)} ${pl} 넘게 올리지 못합니다. 더 낮게 정하세요`)
             : `이보다 높은 채 ${v.stop_pressure_delay_s}초 이어지면 펌프를 끕니다`, num("stop_pressure_bar", pl, r4(0.01 * pf), Math.floor(9.80665 * pf * 100) / 100, pf)),
-          row("수온 높음", tempMode() === "follow" ? `수온 높음 경보 기준(${alarms.temp_high_c} ℃)과 같은 값에서 끕니다` : tempMode() === "off" ? "수온이 높아도 펌프를 끄지 않습니다" : "이보다 뜨거우면 펌프를 끕니다",
+          row("수온 높음", noTemp && tempMode() !== "off" ? h("span", { class: "warn" }, "수온 센서가 없어 멈추지 않습니다. 설치·점검 > 센서에서 추가하세요") : tempMode() === "follow" ? `수온 높음 경보 기준(${alarms.temp_high_c} ℃)과 같은 값에서 끕니다` : tempMode() === "off" ? "수온이 높아도 펌프를 끄지 않습니다" : "이보다 뜨거우면 펌프를 끕니다",
             tempMode() === "own" ? num("stop_temp_c", "℃", 1, 100) : null,
             local ? h("div", { class: "seg" }, [["off", "끔"], ["follow", "경보와 같게"], ["own", "따로"]].map(([m, label]) => h("button", { class: (tempMode() === m ? "on" : "") + (tempMode() === m && m !== origMode ? " changed" : ""), onclick: () => tempMode() === m || setTemp(m) }, label)))
               : tempMode() === "own" ? null : h("span", { class: "badge" }, tempMode() === "off" ? "끔" : "경보와 같게")),

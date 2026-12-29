@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -45,7 +46,7 @@ from flowrig.lock import HEADER as UNLOCK_HEADER
 from flowrig.lock import LockError, check_pin_format, hash_pin
 from flowrig.modscan import FULL_LAST, QUICK_LAST
 from flowrig.network import NetworkError, lan_addresses
-from flowrig.pump.controller import PumpError
+from flowrig.pump.controller import HAND_OFF, PumpError
 from flowrig.runtime import RequestError, Runtime, test_dict
 from flowrig.security import SecurityMiddleware
 from flowrig.storage import NotFoundError, StorageError, csv_filename, to_iso
@@ -280,6 +281,22 @@ class LiveHub:
             if q.full():  # 느린 구독자는 오래된 것을 버리고 최신만 받는다
                 q.get_nowait()
             q.put_nowait(payload)
+
+
+def _not_ended_text(rt: Runtime, test_id: int) -> str:
+    """시험 종료를 저장하지 못했을 때: 시험이 어떻게 되었는지와, 펌프는 어떤 상태인지."""
+    pump = ""
+    if rt.pump.enabled:
+        if rt.pump.confirmed_off:
+            pump = " 펌프는 꺼졌습니다."
+        elif rt.pump.stop_failed:
+            pump = f" 펌프가 꺼진 것을 확인하지 못했습니다. {HAND_OFF}."
+        else:
+            pump = " 펌프는 끄는 중입니다. 화면에서 꺼진 것을 확인하세요."
+    return (
+        f"시험 {test_id}번의 종료를 저장하지 못해 시험이 아직 진행 중입니다.{pump} "
+        "잠시 뒤 「시험 종료」를 다시 누르세요."
+    )
 
 
 def _attachment(fallback: str, name: str) -> dict[str, str]:
@@ -550,7 +567,11 @@ def create_app(
     @app.post("/api/tests/{test_id}/stop", summary="시험 종료, 요약 계산", tags=["시험"])
     def stop_test(test_id: int, request: Request, body: TestStop | None = None) -> dict[str, Any]:
         _local_while_pump(request, "시험 종료는")
-        return test_dict(rt.stop_test(test_id, aborted=bool(body and body.aborted)))
+        try:
+            return test_dict(rt.stop_test(test_id, aborted=bool(body and body.aborted)))
+        except (sqlite3.Error, OSError) as exc:
+            log.exception("시험 %d번을 끝내지 못했습니다", test_id)
+            raise ApiError(503, _not_ended_text(rt, test_id), "storage") from exc
 
     @app.post("/api/tests/{test_id}/resume", summary="중단된 시험 이어서 기록", tags=["시험"])
     def resume_test(test_id: int) -> dict[str, Any]:
@@ -1101,7 +1122,7 @@ def create_app(
     @app.post("/api/pump/check/start", summary="켜고 끄기 확인 시작", tags=["펌프"])
     def pump_check(request: Request) -> dict[str, Any]:
         _setup_allowed(request)
-        rt.pump_setup.start_check()
+        rt.pump_setup.start_check(_received_at(request))
         return rt.pump_setup.info()
 
     @app.post("/api/pump/check/answer", summary="켜고 끄기 확인의 답", tags=["펌프"])
@@ -1113,7 +1134,7 @@ def create_app(
     @app.post("/api/pump/timer-check/start", summary="차단기 자체 타이머 확인", tags=["펌프"])
     def pump_timer_check(request: Request) -> dict[str, Any]:
         _setup_allowed(request)
-        rt.pump_setup.start_timer_check()
+        rt.pump_setup.start_timer_check(_received_at(request))
         return rt.pump_setup.info()
 
     if rt.sim_breaker is not None:

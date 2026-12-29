@@ -146,6 +146,28 @@ def test_unsuitable_devices_never_become_the_pump(unpaired, devices, text):
         assert rt.sim_breaker.devices == []  # 잘못 들어온 것은 내보냈다
 
 
+@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("key", ["PT1", "FT1"])
+def test_pairing_needs_the_sensors_the_pump_relies_on(unpaired, key, when):
+    """그 센서를 뺀 채 펌프를 켜 두면 설정을 다시 읽을 수 없어 프로그램이 뜨지 않는다."""
+    with installed(unpaired) as rt:
+        rt.pump_setup.info()
+        if when == "before":
+            rt.config.unused_sensors = [key]
+            with pytest.raises(PumpError) as err:
+                rt.pump_setup.pair()
+            assert err.value.code == "pump_sensors"
+        else:
+            rt.pump_setup.pair()
+            rt.config.unused_sensors = [key]
+            rt.pump_setup.join(20)
+            state = rt.pump_setup.info()["pair"]
+            assert state["state"] == "failed" and "센서를 먼저 추가" in state["message"]
+        assert not rt.config.pump.enabled and not rt.file_config.pump.enabled
+        rt.config.unused_sensors = []
+        assert pair(rt)["state"] == "done"
+
+
 def test_old_breaker_with_the_same_name_gives_way(unpaired):
     """이름을 쥔 옛 차단기는 대답이 없고 새 차단기가 들어왔다."""
     with installed(unpaired) as rt:

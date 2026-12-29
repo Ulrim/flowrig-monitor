@@ -158,6 +158,31 @@ def test_install_creates_working_layout_and_config(pi):
     assert "설치 완료: 프로그램이 응답합니다." in done.stdout
 
 
+def test_new_config_has_no_pump_block_so_older_versions_can_read_it(pi):
+    """새 설정 파일에 펌프 묶음을 적지 않는다: 펌프를 모르는 옛 판은 그것이 있으면 뜨지 않는다."""
+    import yaml
+
+    from flowrig.config import PumpConfig
+
+    done = pi.run("--cloud=off")
+    assert done.returncode == 0, done.stdout + done.stderr
+    text = (pi.etc / "config.yaml").read_text(encoding="utf-8")
+    made = yaml.safe_load(text)
+    example = yaml.safe_load((ROOT / "config/config.example.yaml").read_text(encoding="utf-8"))
+    # 1.0.0(펌프가 없던 판)이 아는 묶음뿐이다
+    known = "mode sample_interval_s data_dir serial modbus_ai channels temperature display alarms"
+    known += " retention server cloud update security sim"
+    assert set(made) == set(known.split()) == set(example) - {"pump"}
+    # 앞뒤의 묶음은 그대로다. 펌프는 예시에 적힌 값과 같은 기본값으로 돈다
+    assert made["update"] == example["update"] and made["sim"] == example["sim"]
+    assert made["cloud"] == example["cloud"]
+    cfg = load_config(pi.etc / "config.yaml")
+    assert cfg.pump == PumpConfig(**example["pump"]) and cfg.pump.enabled is False
+    # 어디서 바꾸는지와 항목을 볼 곳을 알려 준다
+    assert "펌프 연결" in text and "/opt/flowrig/config/config.example.yaml" in text
+    assert (pi.app / "config/config.example.yaml").is_file()
+
+
 def test_install_cloud_choice_and_rerun_keeps_config(pi):
     """외부 저장을 끄고 설치할 수 있고, 다시 실행해도 기존 설정을 건드리지 않는다."""
     done = pi.run("--cloud=off")
@@ -244,6 +269,19 @@ def test_install_reports_program_not_responding(pi):
     assert " ✘ 프로그램이 60초 안에 응답하지 않았습니다" in done.stdout
     assert "설치는 끝났지만" in done.stdout
     assert any(c.startswith("journalctl -u flowrig") for c in pi.calls)
+
+
+def test_install_from_untagged_source_is_not_reported_as_a_problem(pi):
+    """출시 태그가 없는 판은 알리기만 한다. 그대로 써도 되므로 ✘나 '확인이 필요한 항목'이 아니다."""
+    src = pi.tmp / "src"
+    shutil.copytree(
+        ROOT, src, ignore=shutil.ignore_patterns(".git", ".venv", "node_modules", "data", "VERSION")
+    )
+    done = pi.run("--cloud=off", script=src / "deploy/install.sh")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert pi.version()[2] == "-"
+    line = next(x for x in done.stdout.splitlines() if "출시 태그(vX.Y.Z)가 없는 판" in x)
+    assert line.startswith(" · ") and "그대로 써도 됩니다" in line
 
 
 def test_install_migrates_old_layout(pi):

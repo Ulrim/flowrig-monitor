@@ -24,8 +24,9 @@ import secrets
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,10 @@ log = logging.getLogger(__name__)
 DEFAULT_URL = "https://ddnrfitylzysqlyvrorw.supabase.co"
 DEFAULT_KEY = "sb_publishable_Ga3lIIQ4yOUo_2LE-Vo_wQ_KBgfBV0Y"
 DEFAULT_VIEWER_URL = "https://flowrig-monitor-viewer.vercel.app/"
+# 모의 모드는 실제 저장소에 올리지 않는다: 가짜 장치가 진짜 장치의 자리를 차지하고 기록이 섞인다.
+# 시험 삼아 띄운 프로그램에서 인터넷 저장이 켜져도 여기서 막힌다. 꼭 필요하면 환경 변수로 푼다
+ENV_SIM_CLOUD = "FLOWRIG_SIM_CLOUD"
+_REAL_PROJECT = str(urllib.parse.urlsplit(DEFAULT_URL).hostname).split(".")[0]
 
 SAMPLE_BATCH = 500  # 한 번에 올리는 측정값 수
 MAX_BATCHES_PER_CYCLE = 10  # 밀린 것이 많을 때 한 주기에 올리는 최대 횟수
@@ -99,6 +104,10 @@ ERROR_TEXT = {
     "rejected": f"인터넷 저장소가 올린 값을 받지 않았습니다. 관리자에게 알려 주세요. {_KEPT}",
     "bad_response": (
         f"인터넷 저장소의 응답을 읽지 못했습니다. 잠시 뒤 스스로 다시 시도합니다. {_KEPT}"
+    ),
+    "sim": (
+        "모의 모드에서는 실제 인터넷 저장소에 올리지 않습니다. "
+        "가짜 측정값이 진짜 기록과 섞이지 않게 막아 둔 것이며, 고장이 아닙니다."
     ),
     "busy": "지금 값을 올리는 중입니다. 잠시 뒤 다시 눌러 주세요.",
     "not_connected": "인터넷 저장소에 연결된 뒤에 할 수 있습니다.",
@@ -207,7 +216,9 @@ class CloudSync:
         get_status: Callable[[], dict[str, Any]],
         transport: Transport = http_transport,
         clock: Callable[[], float] = time.monotonic,
+        env: Mapping[str, str] | None = None,
     ) -> None:
+        self._sim_allowed = (os.environ if env is None else env).get(ENV_SIM_CLOUD) == "1"
         self._config = config
         self._storage = storage
         self._get_status = get_status
@@ -301,7 +312,15 @@ class CloudSync:
             self._save_state()
         return entry["secret"]
 
+    @property
+    def blocked(self) -> bool:
+        """모의 모드에서 실제 저장소로 가려는가. 주소를 어떻게 적었든 그 저장소면 막는다."""
+        url = urllib.parse.unquote(self._url).lower()
+        return self._config.mode == "sim" and not self._sim_allowed and _REAL_PROJECT in url
+
     def _call(self, function: str, body: dict[str, Any]) -> Any:
+        if self.blocked:  # 어느 길로 왔든 나가는 문은 여기 하나다
+            raise CloudError(kind="sim")
         return self._transport(self._url, self._key, function, body)
 
     def _db_id(self) -> str:
@@ -375,6 +394,8 @@ class CloudSync:
         실패하면 CloudError(글은 화면에 보여도 되는 한국어).
         """
         cloud = self._config.cloud
+        if self.blocked:
+            raise CloudError(kind="sim")
         if not cloud.enabled or not self._key or self.code is None:
             raise CloudError(kind="not_connected")
         if not self._lock.acquire(timeout=HTTP_TIMEOUT_S + 5):
@@ -437,9 +458,9 @@ class CloudSync:
         return sorted((_pick(r, ALARM_FIELDS) for r in rows), key=lambda r: r["id"])
 
     def sync_once(self) -> bool:
-        """한 번 올린다. 올렸으면 True. 꺼져 있거나 주소·키가 없으면 아무것도 하지 않는다."""
+        """한 번 올린다. 올렸으면 True. 꺼져 있거나 올릴 곳이 없으면 아무것도 하지 않는다."""
         cloud = self._config.cloud
-        if not cloud.enabled or not self._url or not self._key:
+        if not cloud.enabled or not self._url or not self._key or self.blocked:
             return False
         with self._lock:
             try:
@@ -547,6 +568,8 @@ class CloudSync:
             state = "off"
         elif not configured:
             state = "unconfigured"
+        elif self.blocked:
+            state = "sim"
         elif self.last_error is not None:
             state = "error"
         elif self.last_ok_at is None:
@@ -554,7 +577,7 @@ class CloudSync:
         else:
             state = "ok"
         usage = None
-        notice = None
+        notice = ERROR_TEXT["sim"] if state == "sim" else None
         if self._usage and isinstance(self._usage.get("pct"), int | float):
             usage = {k: self._usage.get(k) for k in ("pct", "db_mb", "quota_mb")}
             if usage["pct"] >= USAGE_WARN_PCT:

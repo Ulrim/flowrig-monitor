@@ -458,6 +458,137 @@ def test_update_script_rolls_back_on_request(rig):
     assert rig.run("--force")["result"] == "updated" and rig.installed == "v1.0.1"
 
 
+# --- 태그 없이 설치한 판(시험판) ----------------------------------------------------
+
+
+def untagged(rig, number: str | None = "1.0.0", rev: str | None = None):
+    """지금 저장소의 내용이 태그 없이 설치돼 있는 것으로 만든다."""
+    if number:
+        code = rig.app / "src" / "flowrig" / "__init__.py"
+        code.parent.mkdir(parents=True, exist_ok=True)
+        code.write_text(f'"""판 번호."""\n\n__version__ = "{number}"\n')
+    (rig.app / "app.txt").write_text("시험판")
+    (rig.app / "VERSION").write_text(f"{rev or rig.head()} 2026-12-20T00:00:00+09:00 -\n")
+
+
+def commit_at(rig, monkeypatch, day: str, tag: str | None = None):
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{day}T12:00:00+0900")
+    rig.release(tag) if tag else rig.commit(f"작업 {day}")
+
+
+def stays(rig, *words):
+    """자동으로도 '지금 갱신'으로도 바꾸지 않고, 까닭을 그대로 말한다."""
+    for args in ((), ("--force",)):
+        status = rig.run(*args)
+        assert all(w in status["message"] for w in words), status
+        assert "인터넷" not in status["message"] and status["available"] == ""
+    assert rig.installed == "시험판" and rig.calls == []
+    assert not rig.app.is_symlink() and rig.release_dirs == []
+    assert not (rig.work / "history.git").exists()
+    return status["result"]
+
+
+@pytest.fixture(params=["path", "url"])
+def remote_rig(rig, request):
+    """저장소를 폴더로, 그리고 GitHub처럼 '커밋만 받기'를 지원하는 주소로 읽는다."""
+    if request.param == "url":
+        git(rig.repo, "config", "uploadpack.allowFilter", "true")
+        (rig.etc / "update.conf").write_text(f"REPO=file://{rig.repo}\n")
+    return rig
+
+
+@pytestmark_sh
+def test_untagged_build_does_not_go_back_to_the_release_it_came_from(remote_rig):
+    """출시 뒤의 커밋을 설치했는데 판 번호가 같아도, 앞서 나온 출시 판으로 내리지 않는다."""
+    rig = remote_rig
+    rig.release("v1.0.0")
+    rig.commit("출시 뒤 더한 기능")
+    untagged(rig, "1.0.0")
+    assert stays(rig, "v1.0.0", "새 판이라 바꾸지 않았습니다") == "up_to_date"
+    # 자동 갱신이 꺼져 있어도 '새 판이 있다'고 하지 않는다
+    rig.hooks["auto_enabled"] = "false"
+    assert rig.run()["result"] == "up_to_date"
+    rig.hooks["auto_enabled"] = "true"
+    # 다음 판이 나오면 그 판으로 간다
+    rig.release("v1.0.1")
+    assert rig.run()["result"] == "updated" and rig.installed == "v1.0.1"
+
+
+@pytestmark_sh
+@pytest.mark.parametrize("number", ["1.0.0", None])
+def test_untagged_build_moves_to_later_release_of_the_same_number(remote_rig, number):
+    """같은 번호로 나중에 출시한 판에는 올라간다(판 번호를 읽지 못해도 커밋 순서로 안다)."""
+    rig = remote_rig
+    untagged(rig, number)
+    rig.commit("출시 준비")
+    rig.release("v1.0.0")
+    assert rig.run()["result"] == "updated" and rig.installed == "v1.0.0"
+
+
+@pytestmark_sh
+def test_untagged_build_stays_when_its_own_commit_is_tagged(rig):
+    """쓰던 커밋에 그대로 태그를 달면 다시 설치하지 않는다(같은 내용이다)."""
+    untagged(rig, "1.0.0")
+    git(rig.repo, "tag", "v1.0.0")
+    assert rig.run()["message"] == "최신 판입니다." and rig.installed == "시험판"
+    assert rig.calls == []
+
+
+@pytestmark_sh
+def test_untagged_build_compares_version_numbers_first(rig):
+    """번호가 다르면 번호로 정한다: 낮은 판으로 내리지 않고(1.10 > 1.9) 높은 판에는 올라간다."""
+    untagged(rig, "1.10.0", rev="f" * 40)  # 저장소에 없는 커밋이어도 번호로 안다
+    rig.release("v1.9.0")
+    assert stays(rig, "v1.10.0", "v1.9.0", "새 판이라") == "up_to_date"
+    rig.release("v1.11.0")
+    assert rig.run()["result"] == "updated" and rig.installed == "v1.11.0"
+
+
+@pytestmark_sh
+@pytest.mark.parametrize("released_on, moves", [("2026-12-22", True), ("2026-12-18", False)])
+def test_untagged_build_from_another_branch(remote_rig, monkeypatch, released_on, moves):
+    """출시 판과 갈라진 가지에서 만든 판은 커밋한 때로 견준다."""
+    rig = remote_rig
+    git(rig.repo, "switch", "-q", "-c", "work")
+    commit_at(rig, monkeypatch, "2026-12-20")
+    untagged(rig, "1.0.0")
+    git(rig.repo, "switch", "-q", "main")
+    commit_at(rig, monkeypatch, released_on, "v1.0.0")
+    if moves:
+        assert rig.run()["result"] == "updated" and rig.installed == "v1.0.0"
+    else:
+        assert stays(rig, "새 판이라") == "up_to_date"
+
+
+@pytestmark_sh
+@pytest.mark.parametrize("rev", ["f" * 40, "unknown"])
+def test_untagged_build_not_in_the_repository(rig, monkeypatch, rev):
+    """저장소에 없는 판: 설치한 뒤에 나온 판에만 올라가고, 아니면 알 수 없다고 하고 그대로 둔다."""
+    untagged(rig, "1.0.0", rev=rev)  # 12월 20일에 설치
+    commit_at(rig, monkeypatch, "2026-12-18", "v1.0.0")
+    assert stays(rig, "알 수 없어 바꾸지 않았습니다", "관리자") == "failed"
+    git(rig.repo, "tag", "-d", "v1.0.0")
+    commit_at(rig, monkeypatch, "2026-12-21")
+    commit_at(rig, monkeypatch, "2026-12-22", "v1.0.0")
+    assert rig.run()["result"] == "updated" and rig.installed == "v1.0.0"
+
+
+@pytestmark_sh
+def test_untagged_build_reports_network_failure_while_comparing(rig):
+    """견줄 커밋 목록을 받다가 끊기면 인터넷 문제라고 하고 아무것도 바꾸지 않는다."""
+    untagged(rig, "1.0.0")
+    rig.release("v1.0.0")
+    stub = rig.tmp / "bin" / "git"
+    stub.parent.mkdir()
+    real = shutil.which("git")
+    stub.write_text(f'#!/bin/sh\ncase " $* " in *" --bare "*) exit 128;; esac\nexec {real} "$@"\n')
+    stub.chmod(0o755)
+    rig.extra_env["PATH"] = f"{stub.parent}:{os.environ['PATH']}"
+    status = rig.run()
+    assert status["result"] == "failed" and "연결" in status["message"]
+    assert rig.installed == "시험판" and rig.calls == []
+
+
 @pytestmark_sh
 def test_update_script_reports_unreachable_server(rig):
     (rig.etc / "update.conf").write_text(f"REPO={rig.tmp}/없는저장소\n")
@@ -529,6 +660,13 @@ def test_lib_version_helpers(tmp_path):
     assert run_lib("version_newer v1.10.0 v1.9.0").returncode == 0
     assert run_lib("version_newer v1.9.0 v1.10.0").returncode != 0
     assert run_lib("version_newer v1.0.0 v1.0.0").returncode != 0
+    # 프로그램에 적힌 판 번호: 지금 저장소의 것도 읽힌다. 파일이 없으면 빈 값
+    from flowrig import __version__
+
+    root = str(Path(__file__).parent.parent)
+    assert run_lib('program_version "$1"', root).stdout.split() == [f"v{__version__}"]
+    done = run_lib('program_version "$1"', str(tmp_path))
+    assert done.stdout == "" and done.returncode == 0
 
 
 @pytestmark_sh

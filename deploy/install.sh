@@ -8,7 +8,7 @@
 #
 # 고를 수 있는 것 (환경 변수 또는 인자)
 #   --cloud=off | FLOWRIG_CLOUD=0   외부 저장(시험 기록을 인터넷 너머 저장소로 올리기)을 끈 채로 설정을 만든다.
-#                                   기본은 켬. 설정 파일을 새로 만들 때만 적용된다(나중에는 화면의 설정 > 외부 저장).
+#                                   기본은 켬. 설정 파일을 새로 만들 때만 적용된다(나중에는 화면의 설정 > 연결 > 인터넷 저장).
 #   --pump      | FLOWRIG_PUMP=1    펌프 차단기(Zigbee) 통신 프로그램도 설치한다(deploy/install-pump.sh). 기본은 설치하지 않음.
 #                                   전에 설치한 장치에서는 이 인자가 없어도 새 판에 맞춘다.
 #   --force     | FLOWRIG_FORCE=1   시험이 진행 중이거나 펌프가 켜져 있어도 설치한다(시험은 '중단됨'으로 남고 펌프는 꺼진다).
@@ -106,7 +106,7 @@ if [ "$CLOUD" = 1 ]; then
 else
     echo "== 외부 저장: 끔 — 측정 자료가 장치 밖으로 나가지 않습니다"
 fi
-echo "   (설정 파일을 새로 만들 때만 적용됩니다. 나중에는 화면의 설정 > 외부 저장에서 바꿉니다)"
+echo "   (설정 파일을 새로 만들 때만 적용됩니다. 나중에는 화면의 설정 > 연결 > 인터넷 저장에서 바꿉니다)"
 
 step "준비: 다른 작업과 겹치지 않는지 확인"
 mkdir -p "$WORK" "$RELEASES"
@@ -317,7 +317,7 @@ else
     check no "자동 갱신 주기가 켜지지 않았습니다"
 fi
 if [ -z "$TAG" ]; then
-    check no "출시 태그(vX.Y.Z)가 아닌 판을 설치했습니다. 자동 갱신이 켜져 있으면 출시된 판으로 바뀝니다."
+    check info "출시 태그(vX.Y.Z)가 없는 판입니다. 그대로 써도 됩니다. 이보다 새 판이 출시되면 자동 갱신이 그 판으로 바꿉니다."
 fi
 case " $(id -nG "$RUN_USER" 2> /dev/null || true) " in *" dialout "*) IN_DIALOUT=1 ;; *) IN_DIALOUT=0 ;; esac
 if [ "$IN_DIALOUT" = 1 ]; then
@@ -347,7 +347,7 @@ else
 fi
 CLOUD_NOW=$(grep -A1 '^cloud:' "$ETC/config.yaml" 2> /dev/null | grep -c 'enabled: true' || true)
 if [ "$CLOUD_NOW" = 1 ]; then
-    check info "외부 저장: 켜짐 — 시험 기록이 인터넷 너머 저장소로 올라갑니다(끄려면 화면의 설정 > 외부 저장)"
+    check info "외부 저장: 켜짐 — 시험 기록이 인터넷 너머 저장소로 올라갑니다(끄려면 화면의 설정 > 연결 > 인터넷 저장)"
 else
     check info "외부 저장: 꺼짐"
 fi

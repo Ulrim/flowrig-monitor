@@ -70,6 +70,7 @@ run_flow() {   # run_flow <이름> [환경 변수=값 ...]: 새 설정·빈 자�
     dir="$WORK/$name"
     mkdir -p "$dir/data"
     sed -e "s|^data_dir:.*|data_dir: $dir/data|" -e "s/port: 8080/port: $port/" \
+        -e 's|^  url: ""|  url: "http://127.0.0.1:9"|' \
         -e "s/lan_access: false/lan_access: ${LAN:-false}/" \
         -e "s/min_off_s: 30 /min_off_s: ${MIN_OFF:-30} /" \
         "$REPO/config/config.example.yaml" > "$dir/config.yaml"

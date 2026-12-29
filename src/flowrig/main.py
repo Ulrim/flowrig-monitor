@@ -108,7 +108,7 @@ def create_error_app(detail: str) -> FastAPI:
 
 
 class Server(uvicorn.Server):
-    """끝내라는 신호를 받는 순간 펌프부터 끈다.
+    """끝내라는 신호를 받는 순간 펌프부터 끄고 켜기를 막는다.
 
     uvicorn은 신호를 받은 뒤 열린 연결이 끝나기를 먼저 기다리므로, 종료 절차에만 맡기면
     그만큼 늦어진다.
@@ -250,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
     restart_requested = threading.Event()
 
     def request_restart() -> None:
-        rt.pump.request_off("program_stop")
+        rt.prepare_stop()
         restart_requested.set()
         server.should_exit = True
 
@@ -264,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
             access_log=False,
         )
     )
-    server.on_exit = lambda: rt.pump.request_off("program_stop")
+    server.on_exit = rt.prepare_stop
     if args.duration is not None:
         timer = threading.Timer(args.duration, lambda: setattr(server, "should_exit", True))
         timer.daemon = True

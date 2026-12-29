@@ -28,6 +28,11 @@ current_tag() {
     [[ "$tag" =~ $SEMVER_RE ]] && echo "$tag"
     return 0
 }
+program_version() {   # program_version <폴더>: 프로그램에 적힌 판 번호(v1.2.3). 읽지 못하면 빈 값
+    local num; num=$(sed -n 's/^__version__ = "\([0-9.]*\)".*/v\1/p' "$1/src/flowrig/__init__.py" 2>/dev/null | head -n 1)
+    [[ "$num" =~ $SEMVER_RE ]] && echo "$num"
+    return 0
+}
 write_version() {   # write_version <폴더> <커밋> <태그 또는 ->   (판 폴더를 다 만든 뒤 마지막에 쓴다)
     local tmp="$1/.VERSION.tmp"
     echo "$2 $(date -Iseconds) ${3:--}" > "$tmp" && chmod 644 "$tmp" && mv -T "$tmp" "$1/VERSION"
@@ -176,13 +181,22 @@ trusted_file() {   # 이 스크립트를 돌리는 계정(root) 소유이고, �
 make_config() {   # make_config <예시 파일> <만들 파일> <데이터 폴더> <외부 저장 1|0>
     # 예시 설정에서 장치용 설정을 만든다: 실제 장비 모드, 데이터 폴더, 다른 기기 접속 허용.
     # 외부 저장(인터넷 너머 저장소로 올리기)은 설치하는 사람이 고른 대로 한다.
+    # 펌프 묶음(pump:)은 적지 않는다: 없으면 기본값으로 돌고, 차단기를 연결할 때 프로그램이 적는다.
+    # 적어 두면 펌프를 모르는 옛 판으로 돌아갈 때 '알 수 없는 항목'이라며 프로그램이 뜨지 않는다.
     local cloud=false
     [ "$4" = 1 ] && cloud=true
-    sed -e 's|^mode: sim .*|mode: real            # real \| sim|' \
+    awk '
+        /^pump:/ {
+            print "# 펌프: 화면의 설정 > 설치·점검 > 펌프 연결에서 차단기를 연결하면 저절로 적힌다."
+            print "# 항목과 기본값은 /opt/flowrig/config/config.example.yaml에 있다."
+            skip = 1; next
+        }
+        skip && /^[^ \t]/ { skip = 0; print "" }
+        !skip' "$1" | sed -e 's|^mode: sim .*|mode: real            # real \| sim|' \
         -e "s|^data_dir: .*|data_dir: $3|" \
         -e 's|lan_access: false|lan_access: true |' \
         -e "/^cloud:/,/^\$/s|enabled: false|enabled: $cloud|" \
-        "$1" > "$2"
+        > "$2"
 }
 check_config() {   # check_config <파이썬> <설정 파일> <데이터 폴더> <외부 저장 1|0>: 만든 설정이 뜻대로인가
     "$1" - "$2" "$3" "$4" <<'PY'

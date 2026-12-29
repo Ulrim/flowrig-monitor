@@ -713,3 +713,56 @@ def test_viewer_makes_no_outside_requests_and_has_no_inline_code():
     host = cloud_module.DEFAULT_URL.split("//")[1]
     allowed = csp.split("connect-src ")[1].split(";")[0].split()
     assert any(a == f"https://{host}" or host.endswith(a.split("*")[-1]) for a in allowed)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        cloud_module.DEFAULT_URL,
+        cloud_module.DEFAULT_URL.upper().replace("HTTPS", "https") + "/",
+    ],
+)
+def test_simulation_never_goes_to_the_real_cloud(cfg, tmp_path, url):
+    """모의 모드에서 인터넷 저장이 켜져도 실제 저장소로는 아무것도 나가지 않는다."""
+    _, store, cloud = make(cfg, tmp_path)
+    cfg.cloud.url = url
+    assert cfg.mode == "sim"
+    sync = CloudSync(cfg, store, dict, transport=cloud, clock=Clock(), env={})
+    assert sync.sync_once() is False
+    with pytest.raises(CloudError) as err:
+        sync.rotate_code()
+    assert err.value.kind == "sim"
+    with pytest.raises(CloudError):
+        sync._call("flowrig_register", {})
+    assert cloud.calls == [] and not (cfg.data_dir / "cloud_device.json").exists()
+    status = sync.status()
+    assert status["state"] == "sim" and status["last_error"] is None
+    assert "모의 모드" in status["notice"] and "고장이 아닙니다" in status["notice"]
+    cfg.cloud.enabled = False
+    assert sync.status()["state"] == "off" and sync.status()["notice"] is None
+    cfg.cloud.enabled = True
+    # 다른 주소(시험용 저장소)와, 일부러 푼 경우와, 실제 모드는 막지 않는다
+    cfg.cloud.url = URL
+    assert sync.sync_once() is True
+    cfg.cloud.url, cfg.cloud.key = url, "pk"
+    allowed = {cloud_module.ENV_SIM_CLOUD: "1"}
+    assert CloudSync(cfg, store, dict, transport=cloud, env=allowed).sync_once() is True
+    cfg.mode = "real"
+    assert CloudSync(cfg, store, dict, transport=cloud, env={}).sync_once() is True
+    store.close()
+
+
+def test_simulators_for_checks_use_a_dead_cloud_address():
+    """점검용으로 띄우는 모의 프로그램은 설정을 어떻게 눌러도 바깥으로 나가지 않는다."""
+    repo = Path(__file__).parent.parent
+    example = (repo / "config/config.example.yaml").read_text(encoding="utf-8")
+    assert len(re.findall(r'^  url: ""', example, re.M)) == 1  # 아래 둘이 이 줄을 바꿔 끼운다
+    for name in (
+        "tools/run_e2e.sh",
+        "tests/e2e/manual_shots.js",
+        "tests/e2e/pump_sim.py",
+        "tests/pump_app.py",
+        "tests/test_pump_mqtt.py",
+    ):
+        assert "http://127.0.0.1:9" in (repo / name).read_text(encoding="utf-8"), name

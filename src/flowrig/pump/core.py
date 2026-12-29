@@ -110,11 +110,19 @@ class Timing:
     persist_s: float = 10.0  # 펌프 가동 시간을 저장하는 간격
     verify_retry_s: float = 30.0
     memory_timeout_s: float = 12.0
+    # 타이머 확인에서 건 타이머가 차단기 안에서 틀림없이 끝났다고 볼 때까지. 가장 길게 가는 것은
+    # 20단위(1초 단위면 20초)와 100단위(0.1초 단위로 확인된 뒤에만, 어긋나도 30초)다
+    timer_hold_s: float = 35.0
+    timer_poll_s: float = 1.0  # 그동안 상태를 묻는 간격(스스로 알리지 않는 차단기도 바로 끄게)
+    lock_dead_s: float = 10.0  # 상태 잠금을 이만큼 얻지 못하면 프로그램을 끝내고 새로 시작한다
 
     def scaled(self, k: float) -> Timing:
-        """모든 시간을 k배 한 것(시험용). 감시 주기도 함께 줄인다."""
-        values: dict[str, Any] = {}
-        for name in self.__dataclass_fields__:
+        """모든 시간을 k배 한 것(시험용). 감시 주기도 함께 줄인다.
+
+        lock_dead_s는 그대로 둔다: 바쁜 컴퓨터에서 시험이 스스로 끝나 버리지 않게.
+        """
+        values: dict[str, Any] = {"lock_dead_s": self.lock_dead_s}
+        for name in self.__dataclass_fields__.keys() - values.keys():
             v = getattr(self, name)
             values[name] = tuple(x * k for x in v) if isinstance(v, tuple) else v * k
         return Timing(**values)
@@ -155,6 +163,7 @@ class PumpCore:
     generation: int = 0  # 켜기·끄기를 할 때마다 오른다. 기다리던 쪽이 '그사이 바뀌었나'를 안다
     hold: str | None = None  # 켜기를 받지 않는 까닭(장치 다시 시작 중 등)
     strict: bool = False  # 저절로 켜지면 무조건 끈다(차단기 타이머 확인 중)
+    timer_until: float | None = None  # 타이머 확인에서 건 타이머가 이때까지는 남아 있을 수 있다
     poll_override_s: float | None = None
     local_cause: str = "local"  # 끄라고 하지 않았는데 꺼졌을 때 적을 까닭
     deadman_unit_s: float | None = None  # 차단기 자체 타이머 단위. None이면 쓰지 않는다
@@ -246,6 +255,10 @@ class PumpCore:
         since = self.started if self.off_at is None else max(self.off_at, self.started)
         return max(0.0, self.min_off_s - (now - since))
 
+    def timer_left(self, now: float) -> float:
+        """타이머 확인에서 건 타이머가 아직 차단기에 남아 있을 수 있는 시간."""
+        return 0.0 if self.timer_until is None else max(0.0, self.timer_until - now)
+
     def silent_s(self, now: float) -> float | None:
         return None if self.relay_at is None else now - self.relay_at
 
@@ -297,6 +310,15 @@ class PumpCore:
             out.append(("not_off", "펌프가 꺼진 것이 아직 확인되지 않았습니다."))
         elif self.phase is Phase.TURNING_ON:
             out.append(("busy", "펌프를 켜는 중입니다."))
+        if not self.strict and (wait := self.timer_left(now)) > 0:
+            # 남은 타이머가 끝나며 펌프를 거꾸로 켜거나 끌 수 있다(확인하는 동안은 확인이 맡는다)
+            out.append(
+                (
+                    "timer_wait",
+                    "차단기 자체 타이머 확인에서 건 타이머가 끝나기를 기다립니다. "
+                    f"{max(1, round(wait))}초 뒤에 켤 수 있습니다.",
+                )
+            )
         left = self.min_off_left(now)
         if self.phase is Phase.OFF and left > 0:
             out.append(
@@ -413,7 +435,7 @@ class PumpCore:
         self.on_at = now
         self.ever_on = True
         self.last_stop = None
-        self._next_get = now + self._poll()
+        self._next_get = now + self._poll(now)
         self._next_renew = now
         self.events.append(("on", self.on_cause or "user"))
 
@@ -440,14 +462,20 @@ class PumpCore:
             [now + s for s in self.timing.power_check_s] if was_on and self.has_power else []
         )
         self._flow_check = was_on
-        self._next_get = now + self._poll()
+        self._next_get = now + self._poll(now)
 
-    def _poll(self) -> float:
-        return self.timing.poll_s if self.poll_override_s is None else self.poll_override_s
+    def _poll(self, now: float) -> float:
+        poll = self.timing.poll_s if self.poll_override_s is None else self.poll_override_s
+        return min(poll, self.timing.timer_poll_s) if self.timer_left(now) > 0 else poll
+
+    def guard_timer(self, now: float) -> None:
+        """차단기에 타이머를 건다. 확실히 끝날 때까지 저절로 켜지면 끄고, 켜기를 받지 않는다."""
+        self.timer_until = now + self.timing.timer_hold_s
+        self._next_get = min(self._next_get, now + self._poll(now))
 
     def set_poll(self, now: float, override: float | None) -> None:
         self.poll_override_s = override
-        self._next_get = min(self._next_get, now + self._poll())
+        self._next_get = min(self._next_get, now + self._poll(now))
 
     # --- 들어온 소식 --------------------------------------------------------------
 
@@ -506,7 +534,7 @@ class PumpCore:
             self.answered_at = now
             self._get_at = None
             self._get_stale = False
-            self._next_get = now + self._poll()
+            self._next_get = now + self._poll(now)
         if self.phase is Phase.TURNING_ON:
             if value == "ON":
                 self._confirm_on(now)
@@ -521,7 +549,8 @@ class PumpCore:
             if value == "OFF":
                 return []
             healthy = now - self._off_confirmed >= self.timing.local_on_guard_s
-            if healthy and self.latched is None and self.hold is None and not self.strict:
+            strict = self.strict or self.timer_left(now) > 0
+            if healthy and self.latched is None and self.hold is None and not strict:
                 self.generation += 1
                 self.on_cause = "local_on"
                 self.on_sent_at = now
@@ -710,5 +739,5 @@ class PumpCore:
             return []
         self._get_at = now
         self._get_stale = False
-        self._next_get = now + self._poll()
+        self._next_get = now + self._poll(now)
         return [Action("get")]

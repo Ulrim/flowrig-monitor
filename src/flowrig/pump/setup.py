@@ -13,9 +13,10 @@ from collections.abc import Callable
 from typing import Any
 
 from flowrig import serialports
+from flowrig.config import PUMP_SENSOR_KEYS
 from flowrig.pump import zigbee
 from flowrig.pump.controller import HAND_OFF, PumpController, PumpError
-from flowrig.pump.core import CAUSE_TEXT, Action, Phase
+from flowrig.pump.core import CAUSE_TEXT, Phase
 from flowrig.pump.zigbee import PAIR_SECONDS, ZigbeeError
 
 log = logging.getLogger(__name__)
@@ -29,7 +30,9 @@ ANSWER_WAIT_S = 120.0  # '펌프가 돌았나요?'에 답하지 않으면 끈다
 READY_WAIT_S = 60.0
 WATCH_S = 30.0  # 타이머 확인: 꺼진 채로 있는지 지켜보는 시간
 # 잠시 기다리면 저절로 풀리는 '켤 수 없는 까닭'
-_PASSING = frozenset({"min_off", "checking", "not_off", "options", "no_answer", "link", "hold"})
+_PASSING = frozenset(
+    {"min_off", "checking", "not_off", "options", "no_answer", "link", "hold", "timer_wait"}
+)
 
 
 class _Failed(Exception):
@@ -58,6 +61,8 @@ class PumpSetup:
         self._answer: bool | None = None
         self._answered = threading.Event()
         self._thread: threading.Thread | None = None
+        self._runs_pump: str | None = None  # 펌프를 켤 수 있는 확인이 도는 중이면 그 끄기 까닭
+        self._pressed_at = 0.0  # 그 확인을 누른 때
         self._seen_at = time.monotonic()
         self._idle: threading.Thread | None = None
         self._ends_at: float | None = None
@@ -176,7 +181,14 @@ class PumpSetup:
 
     # --- 뒤에서 도는 일 -------------------------------------------------------------
 
-    def _launch(self, name: str, state: dict[str, Any], work: Callable[[], None]) -> None:
+    def _launch(
+        self,
+        name: str,
+        state: dict[str, Any],
+        work: Callable[[], None],
+        runs_pump: str | None = None,
+        pressed_at: float | None = None,
+    ) -> None:
         """한 번에 하나만. 펌프의 다른 일(켜기)과도 겹치지 않는다."""
         if self._in_test():
             raise PumpError("시험 중에는 할 수 없습니다. 시험을 종료한 뒤 하세요.", "test_running")
@@ -184,6 +196,8 @@ class PumpSetup:
         self._cancel.clear()
         self._answered.clear()
         self._answer = None
+        self._runs_pump = runs_pump
+        self._pressed_at = self.pump._clock() if pressed_at is None else pressed_at
         state.clear()
         state.update(state="starting", message="준비하는 중입니다.")
 
@@ -193,21 +207,28 @@ class PumpSetup:
             except _Cancelled:
                 state.update(state="cancelled", message="그만두었습니다.")
             except (_Failed, PumpError, ZigbeeError) as exc:
-                state.update(state="failed", message=str(exc))
+                if self._cancel.is_set() and getattr(exc, "code", None) == "pump_on_cancelled":
+                    state.update(state="cancelled", message="그만두었습니다.")
+                else:
+                    state.update(state="failed", message=str(exc))
             except Exception:
                 log.exception("펌프 설정 작업 오류")
                 state.update(state="failed", message="알 수 없는 오류로 마치지 못했습니다.")
             finally:
                 self._ends_at = None
+                self._runs_pump = None
                 self.pump.end_operation()
 
         self._thread = threading.Thread(target=run, name=f"flowrig-pump-{name}", daemon=True)
         self._thread.start()
 
     def cancel(self) -> None:
-        """하던 일을 그만둔다(켜져 있던 펌프는 끈다)."""
+        """하던 일을 그만둔다. 확인하느라 켰거나 켜는 중인 펌프는 여기서 바로 끈다."""
         self._cancel.set()
         self._answered.set()
+        # 표시를 먼저 했으므로, 아직 켜기를 보내지 않았으면 보내지 않고 보냈으면 이 끄기가 앞지른다
+        if (cause := self._runs_pump) is not None:
+            self.pump.request_off(cause)
 
     def answer(self, yes: bool) -> None:
         if self.check_state["state"] not in ("ask_on", "ask_off"):
@@ -222,6 +243,17 @@ class PumpSetup:
     def _sleep(self, seconds: float) -> None:
         if self._cancel.wait(seconds):
             raise _Cancelled
+        self._give_way()
+
+    def _stopped(self) -> bool:
+        """확인을 누른 뒤에 바깥에서 끄기를 부탁했는가(「펌프 정지」, 프로그램 끝내기 등)."""
+        mine = self._runs_pump
+        return mine is not None and self.pump.off_asked_since(self._pressed_at, but=mine)
+
+    def _give_way(self) -> None:
+        """바깥의 끄기가 확인을 앞지른다. 기다렸다가 다시 켜지 않는다."""
+        if self._stopped():
+            raise _Failed("끄기 요청이 있어 확인을 그만두었습니다. 다시 하세요.")
 
     def _wait(self, check: Callable[[], bool], seconds: float, leave: bool = False) -> bool:
         """조건이 참이 되기를 기다린다. leave면 화면을 떠났을 때도 그만둔다."""
@@ -241,8 +273,20 @@ class PumpSetup:
             raise PumpError(
                 "이미 연결된 차단기가 있습니다. 바꾸려면 먼저 '연결 끊기'를 하세요.", "pump_paired"
             )
+        self._need_sensors()
         self.touch()
         self._launch("pair", self.pair_state, self._pair)
+
+    def _need_sensors(self) -> None:
+        """자동 정지가 기대는 센서 없이는 연결하지 않는다(그런 설정은 다시 읽히지 않는다)."""
+        cfg = self.pump.cfg
+        missing = [cfg.channels[k].name for k in PUMP_SENSOR_KEYS if k in cfg.unused_sensors]
+        if missing:
+            raise PumpError(
+                f"펌프를 자동으로 멈추는 데 쓰는 센서가 빠져 있습니다: {', '.join(missing)}. "
+                "설정 > 설치·점검 > 센서에서 센서를 먼저 추가하세요.",
+                "pump_sensors",
+            )
 
     def _pair(self) -> None:
         pump, state = self.pump, self.pair_state
@@ -384,6 +428,7 @@ class PumpSetup:
             options["measurement_poll_interval"] = zigbee.MEASURE_POLL_S
         pump.request("device/options", {"id": ieee, "options": options})
         definition = device.get("definition") or {}
+        self._need_sensors()  # 연결하는 동안 뺐을 수 있다
         self._apply(True, ieee, "펌프 차단기를 연결함")
         pump.save_record(
             ieee=ieee,
@@ -401,9 +446,9 @@ class PumpSetup:
 
     # --- 켜고 끄기 확인 ------------------------------------------------------------
 
-    def start_check(self) -> None:
+    def start_check(self, pressed_at: float | None = None) -> None:
         self._need_pump()
-        self._launch("check", self.check_state, self._check)
+        self._launch("check", self.check_state, self._check, "check", pressed_at)
 
     def _need_pump(self) -> None:
         if not self.pump.enabled:
@@ -419,12 +464,17 @@ class PumpSetup:
             state.update(state="waiting", message=blockers[0]["message"])
             self._sleep(0.1)
 
+    def _wanted(self) -> bool:
+        return not self._cancel.is_set() and not self._stopped()
+
     def _ask(self, state: str, message: str) -> bool:
         self._answered.clear()
         self._answer = None
         self.check_state.update(state=state, message=message)
         end = time.monotonic() + ANSWER_WAIT_S * self._scale
         while not self._answered.wait(0.1):
+            if self._cancel.is_set():  # 물어보기 전에 그만두었다
+                raise _Cancelled
             if state == "ask_on" and not self.pump.confirmed_on:
                 stop = self.pump.core.last_stop
                 raise _Failed(f"확인하는 동안 펌프가 멈췄습니다: {stop.text if stop else '모름'}")
@@ -441,7 +491,7 @@ class PumpSetup:
             self._wait_ready(state)
             state.update(state="turning_on", message="펌프를 켜는 중입니다.")
             tried = True
-            pump.turn_on("check", in_operation=True, checking=True)
+            pump.turn_on("check", in_operation=True, checking=True, wanted=self._wanted)
             if not self._ask("ask_on", "펌프가 돌았나요?"):
                 raise _Failed(
                     "차단기는 켜졌다고 하는데 펌프가 돌지 않습니다. "
@@ -460,23 +510,28 @@ class PumpSetup:
         finally:
             if not pump.confirmed_off:
                 pump.request_off("check")
-            # 그만둔 것과, 켜 보지도 못한 것은 전에 확인한 결과를 바꾸지 않는다
-            if tried and (passed or not self._cancel.is_set()):
+            # 그만둔 것(정지를 누른 것도)과, 켜 보지도 못한 것은 전에 확인한 결과를 바꾸지 않는다
+            if tried and (passed or self._wanted()):
                 pump.save_record(check="passed" if passed else "failed")
                 pump.note(f"켜고 끄기 확인: {'정상' if passed else '실패'}")
         state.update(state="done", message="켜고 끄기를 확인했습니다. 이제 펌프를 쓸 수 있습니다.")
 
     # --- 차단기 자체 타이머 확인 -------------------------------------------------------
 
-    def start_timer_check(self) -> None:
+    def start_timer_check(self, pressed_at: float | None = None) -> None:
         self._need_pump()
         if self.pump.record.get("check") != "passed":
             raise PumpError("켜고 끄기 확인을 먼저 하세요.", "pump_check")
-        self._launch("timer", self.timer_state, self._timer_check)
+        self._launch("timer", self.timer_state, self._timer_check, "timer_check", pressed_at)
 
     def _timer_check(self) -> None:
         """네 가지를 모두 지나야 쓴다. 하나라도 어긋나면 타이머 명령을 다시는 보내지 않는다."""
         pump, core = self.pump, self.pump.core
+        while (left := core.timer_left(pump._clock())) > 0:
+            # 앞서 그만둔 확인의 타이머가 남아 있으면 이번 결과를 믿을 수 없다
+            text = f"앞서 건 타이머가 끝나기를 기다립니다 ({max(1, round(left))}초)."
+            self.timer_state.update(state="waiting", message=text)
+            self._sleep(0.1)
         with pump._lock:
             core.deadman_unit_s = None
             core.strict, core.local_cause = True, "timer_check"
@@ -505,10 +560,15 @@ class PumpSetup:
             else f"차단기 자체 타이머: 사용 못 함 ({reason})",
         )
 
-    def _arm(self, raw: int) -> None:
-        with self.pump._lock:
-            if not self.pump._send([Action("timer", raw)]):
-                raise _Failed("차단기 통신이 끊겼습니다. 다시 해 보세요.")
+    def _arm(self, raw: int, mine: int) -> None:
+        """타이머를 건다. mine 뒤로 펌프가 켜지거나 꺼졌으면(뒤집힐 수 있으므로) 걸지 않는다."""
+        pump = self.pump
+        if pump.arm_timer(raw, lambda: self._wanted() and pump.core.generation == mine):
+            return
+        if self._cancel.is_set():
+            raise _Cancelled
+        self._give_way()
+        raise _Failed("확인하는 동안 펌프가 멈췄거나 차단기 통신이 끊겼습니다. 다시 해 보세요.")
 
     def _stays_off(self, seconds: float) -> bool:
         """그 시간 동안 한 번도 켜지지 않는가. 연락이 끊기면 판정하지 않는다."""
@@ -519,6 +579,7 @@ class PumpSetup:
                 changed, link = pump.core.generation != began, pump.core.link_ok
                 off = pump.core.phase is Phase.OFF
             if changed:
+                self._give_way()  # 저절로 켜진 것이 아니라 정지를 누른 것이다
                 return False
             if not link or not off:
                 raise _Failed("확인하는 동안 차단기와 연락이 끊겼습니다. 다시 해 보세요.")
@@ -528,7 +589,7 @@ class PumpSetup:
     def _switch_on(self) -> int:
         self._wait_ready(self.timer_state)
         self.timer_state.update(state="turning_on", message="펌프를 켜는 중입니다.")
-        return self.pump.turn_on("timer_check", in_operation=True)
+        return self.pump.turn_on("timer_check", in_operation=True, wanted=self._wanted)
 
     def _try_timer(self) -> tuple[float | None, str | None]:
         pump, state = self.pump, self.timer_state
@@ -539,13 +600,13 @@ class PumpSetup:
                 raise _Failed(f"펌프가 꺼진 것을 확인하지 못했습니다. {HAND_OFF}.")
         # 1. 꺼져 있을 때 타이머를 보내도 켜지지 않아야 한다
         state.update(state="step1", message="1/4 꺼진 채로 있는지 봅니다 (30초).")
-        self._arm(20)
+        self._arm(20, pump.generation)
         if not self._stays_off(WATCH_S):
             return None, "꺼져 있을 때 저절로 켜졌습니다"
         # 2. 켜져 있을 때 스스로 꺼지는가, 시간 단위는 무엇인가
         mine = self._switch_on()
         state.update(state="step2", message="2/4 스스로 꺼지는지 봅니다 (30초까지).")
-        self._arm(20)
+        self._arm(20, mine)
         began = time.monotonic()
         while pump.generation == mine and time.monotonic() - began < WATCH_S * s:
             self._sleep(0.02)
@@ -567,9 +628,9 @@ class PumpSetup:
         # 3. 켜진 채로 시간을 늘릴 수 있는가
         mine = self._switch_on()
         state.update(state="step3", message="3/4 시간을 늘릴 수 있는지 봅니다.")
-        self._arm(round(10 / unit))
+        self._arm(round(10 / unit), mine)
         self._sleep(6 * s)
-        self._arm(round(10 / unit))
+        self._arm(round(10 / unit), mine)
         self._sleep(8 * s)
         if pump.generation != mine:
             return None, "시간을 늘려도 꺼졌습니다"
@@ -599,6 +660,7 @@ class PumpSetup:
             raise PumpError("시험 중에는 할 수 없습니다. 시험을 종료한 뒤 하세요.", "test_running")
         pump.begin_operation()
         try:
+            pump.refuse_while_timer("unpair")  # 직접 내렸다고 해도 기다린다: 다시 올리면 돌 수 있다
             ieee = pump.cfg.pump.ieee_address
             pump.request_off("unpair")
             if not pump.wait_off(pump.timing.stop_wait_s) and not by_hand:

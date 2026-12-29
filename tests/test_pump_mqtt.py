@@ -271,6 +271,7 @@ class App:
         data["mode"], data["sample_interval_s"] = "sim", 0.2
         data["pump"].update(enabled=True, ieee_address=SIM_IEEE, stop_on_no_flow=False)
         data["pump"]["mqtt"]["port"] = broker.port
+        data["cloud"].update(enabled=False, url="http://127.0.0.1:9")  # 실제 저장소로 나가지 않게
         self.config = tmp_path / "config.yaml"
         self.config.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
         self.env = {**os.environ, **MQTT}

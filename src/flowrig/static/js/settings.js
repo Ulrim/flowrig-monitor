@@ -362,7 +362,7 @@
   PANES.cloud = {
     title: "인터넷 저장 (원격 보기)", desc: "밖에서도 기록을 볼 수 있게 올립니다",
     build(ctx) {
-      const STATE = { off: ["꺼짐", ""], unconfigured: ["준비되지 않음", "bad"], connecting: ["연결하는 중", ""], ok: ["올리는 중 (정상)", "ok"], error: ["올리지 못하고 있음", "bad"] };
+      const STATE = { off: ["꺼짐", ""], unconfigured: ["준비되지 않음", "bad"], connecting: ["연결하는 중", ""], ok: ["올리는 중 (정상)", "ok"], error: ["올리지 못하고 있음", "bad"], sim: ["모의 모드라 올리지 않음", ""] };
       const badge = h("span", { class: "badge" });
       const code = h("div", { class: "bigcode" }, "----");
       const codeNote = h("div", { class: "note" });
@@ -399,7 +399,7 @@
         rotate.hidden = !(c.code && FR.isLocal);
         codeNote.textContent = c.code
           ? `밖에서 볼 때 웹 화면에 이 코드를 넣습니다.${c.viewer_url ? " 주소: " + c.viewer_url : ""}`
-          : c.state === "unconfigured" ? "인터넷 저장이 아직 준비되지 않았습니다. 설치 담당자에게 문의하세요." : "인터넷 저장소에 처음 연결되면 코드가 나옵니다.";
+          : c.state === "unconfigured" ? "인터넷 저장이 아직 준비되지 않았습니다. 설치 담당자에게 문의하세요." : c.state === "sim" ? "모의 모드에서는 연결 코드를 받지 않습니다." : "인터넷 저장소에 처음 연결되면 코드가 나옵니다.";
         const parts = [];
         if (c.notice) parts.push(c.notice);
         if (c.last_ok_at) parts.push(`마지막으로 올린 때 ${FR.dayTimeText(c.last_ok_at)}`);

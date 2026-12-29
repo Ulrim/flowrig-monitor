@@ -25,7 +25,8 @@ let sim = null;
 function writeConfig() {
   const text = fs.readFileSync(path.join(repo, "config/config.example.yaml"), "utf8")
     .replace(/^data_dir:.*$/m, `data_dir: ${work}/data`)
-    .replace("port: 8080", `port: ${port}`);
+    .replace("port: 8080", `port: ${port}`)
+    .replace(/^ {2}url: ""/m, '  url: "http://127.0.0.1:9"'); // 실제 인터넷 저장소로 나가지 않게
   fs.writeFileSync(path.join(work, "config.yaml"), text);
 }
 

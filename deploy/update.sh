@@ -7,6 +7,8 @@
 #
 # 출시된 판만 설치한다: 저장소의 태그 가운데 vX.Y.Z 꼴이고 번호가 가장 높은 것.
 # 브랜치에 올라간 작업 중인 내용은 설치하지 않는다. 태그가 하나도 없으면 아무것도 바꾸지 않는다.
+# 지금 판보다 옛 판으로는 내리지 않는다(--force도). 태그 없이 설치한 판은 판 번호로, 번호가 같으면
+# 저장소의 커밋 순서로 견준다. 일부러 옛 판을 쓰려면 --rollback이나 그 판의 install.sh를 쓴다.
 #
 # 새 판은 옆 폴더(/opt/flowrig-releases/…)에 파이썬 환경까지 다 만든 뒤 /opt/flowrig 링크를
 # 한 번에 바꾼다. 그래서 받는 중·설치 중에 전원이 나가도 쓰던 판은 그대로다.
@@ -90,7 +92,7 @@ git_net() {   # git_net <제한 시간(초)> <git 인자>...: 망이 멈춰도 �
     timeout "$limit" git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 "$@"
 }
 
-# 결과를 화면(설정 > 프로그램 갱신)이 읽을 파일에 남긴다.
+# 결과를 화면(설정 > 시스템 > 프로그램 업데이트)이 읽을 파일에 남긴다.
 # 임시 파일은 root만 쓰는 폴더에 만들고 이름 바꾸기로 옮긴다: 서비스 사용자가
 # 데이터 폴더에 링크를 놓아도 그 링크를 따라가 다른 파일을 덮어쓰지 않는다.
 report() {   # report <결과> <안내글> [새 판 태그]
@@ -132,6 +134,40 @@ find_release() {   # 출력: "<태그> <커밋>" (태그가 없으면 빈 값). 
         { name = $2; sub("^refs/tags/", "", name); peeled = sub(/\^\{\}$/, "", name) }
         name ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ { if (peeled || !(name in rev)) rev[name] = $1 }
         END { for (n in rev) print n, rev[n] }' | sort -k1,1V | tail -n 1
+}
+compare_release() {   # compare_release <태그> <커밋>: 태그 없이 설치한 지금 판에 견준 출시 판. 저장소에 닿지 못하면 1
+    # 출력: newer(출시 판이 더 새 판) | older(지금 판이 더 새 판) | unknown(알 수 없음)
+    local tag="$1" remote="$2" num rev history="$WORK/history.git" released built
+    num=$(program_version "$APP"); rev=$(current_version)
+    if [ -n "$num" ] && version_newer "$tag" "$num"; then echo newer; return 0; fi
+    if [ -n "$num" ] && version_newer "$num" "$tag"; then echo older; return 0; fi
+    # 번호가 같다(또는 번호를 모른다): 커밋 순서를 본다. 파일 내용 없이 커밋 목록만 받는다
+    # (grep -q는 먼저 끝나 pipefail에 걸리므로 -c로 끝까지 읽는다)
+    rm -rf "$history"
+    git_net 300 clone --quiet --bare --filter=tree:0 --single-branch --branch "$tag" -- "$REPO" "$history" 2>/dev/null \
+        || { rm -rf "$history"; return 1; }
+    if git -C "$history" rev-list "$remote" 2>/dev/null | grep -cxF -- "${rev:--}" > /dev/null; then
+        echo newer   # 지금 판에 커밋을 더해 만든 판이다
+    else
+        released=$(git -C "$history" log -1 --format=%ct "$remote" 2>/dev/null)
+        built=""
+        # 지금 판의 커밋이 다른 가지에 있으면 그것도 받아 본다
+        if [[ "$rev" =~ ^[0-9a-f]{40,64}$ ]] \
+            && git_net 300 -C "$history" fetch --quiet --filter=tree:0 origin "$rev" 2>/dev/null; then
+            if git -C "$history" rev-list "$rev" 2>/dev/null | grep -cxF -- "$remote" > /dev/null; then
+                rm -rf "$history"; echo older; return 0   # 출시 판에 커밋을 더한 것이 지금 판이다
+            fi
+            built=$(git -C "$history" log -1 --format=%ct "$rev" 2>/dev/null)   # 갈라진 가지: 커밋한 때로 견준다
+        fi
+        if [ -n "$released" ] && [ -n "$built" ]; then
+            if [ "$released" -gt "$built" ]; then echo newer; else echo older; fi
+        else
+            # 저장소에 없는 커밋(올리지 않은 내용, 압축 파일로 받은 것): 설치한 뒤에 나온 출시 판만 새 판이 확실하다
+            built=$(date -d "$(version_field "$APP" 2)" +%s 2>/dev/null) || built=""
+            if [ -n "$released" ] && [ -n "$built" ] && [ "$released" -gt "$built" ]; then echo newer; else echo unknown; fi
+        fi
+    fi
+    rm -rf "$history"
 }
 verify_signature() {   # verify_signature <받은 폴더> <태그>: 공개키 파일이 있을 때만 태그 서명을 확인한다
     local key="$ETC/release.pub" signers="$WORK/allowed_signers"
@@ -275,7 +311,7 @@ main() {
            fi ;;
     esac
 
-    local found tag remote local_rev local_tag kind
+    local found tag remote local_rev local_tag kind order num
     if ! found=$(find_release); then
         report failed "갱신 서버에 연결하지 못했습니다. 인터넷을 확인하세요."
         return 0
@@ -291,6 +327,22 @@ main() {
         forget_failure
         report up_to_date "최신 판입니다."
         return 0
+    fi
+    # 태그 없이 설치한 판(시험판)이면 출시된 판이 정말 더 새 판일 때만 바꾼다
+    if [ -z "$local_tag" ]; then
+        if ! order=$(compare_release "$tag" "$remote"); then
+            report failed "갱신 서버에 연결하지 못했습니다. 인터넷을 확인하세요."
+            return 0
+        fi
+        num=$(program_version "$APP"); num="${num:+$num, }출시 태그 없음"
+        if [ "$order" = older ]; then
+            forget_failure
+            report up_to_date "지금 판($num)이 출시된 판($tag)보다 새 판이라 바꾸지 않았습니다. 더 새 판이 출시되면 설치합니다."
+            return 0
+        elif [ "$order" != newer ]; then
+            report failed "지금 판($num)과 출시된 판($tag) 가운데 어느 것이 새 판인지 알 수 없어 바꾸지 않았습니다. 관리자에게 알리세요."
+            return 0
+        fi
     fi
     TARGET_REV="$remote"; TARGET_TAG="$tag"
     if [ "$MODE" != "--force" ]; then

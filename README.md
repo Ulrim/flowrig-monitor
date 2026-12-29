@@ -141,6 +141,10 @@ curl -X POST -H 'Content-Type: application/json' -d '{"dry_run": true}' http://1
 FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbose
 ```
 
+모의 모드에서는 인터넷 저장을 켜도 프로그램에 들어 있는 실제 저장소 주소로는 올리지 않는다(가짜 장치가 진짜 장치의 자리를 차지하지 않게).
+화면에는 「모의 모드라 올리지 않음」으로 나온다. `cloud.url`에 적은 다른 주소(시험용 저장소)는 그대로 쓴다.
+꼭 실제 저장소에 올려야 할 때만 `FLOWRIG_SIM_CLOUD=1`을 준다.
+
 ## 수집과 환산
 
 - 주기(기본 1초)마다 변환 모듈(압력 2, 유량 1)을 차례로 읽는다. 모듈마다 `reads_per_sample`회 읽어 평균한다.
@@ -271,6 +275,11 @@ FLOWRIG_SIM_WIRE_BREAK=PT1 FLOWRIG_SIM_NO_RESPONSE=FT1 python -m flowrig --verbo
 - 센서 설정(`channels`, `modbus_ai`, `temperature`, `sample_interval_s`)과 영점·전류 보정은 본체에서도 409 `pump_running`. 경보·정지 기준은 바꿀 수 있고 바로 적용된다
 - 다시 시작, 업데이트, 끄기·다시 켜기, 설정 되살리기는 펌프를 먼저 끈다. 10초 안에 확인되지 않으면 409 `pump_not_confirmed`.
   손잡이를 내린 뒤 `confirm: true`로 다시 보내면 진행한다
+
+그 밖에:
+
+- 누른 뒤에 끄기 요청이 있었던 켜기(시험과 함께 켜기도)는 켜지 않고 409 `pump_on_cancelled`
+- 차단기 자체 타이머 확인에서 건 타이머가 남아 있는 동안(길어도 35초)에는 연결 끊기, 다시 시작, 업데이트, 끄기·다시 켜기, 설정 되살리기가 409 `pump_timer_wait`
 
 ## 도구와 스크립트
 

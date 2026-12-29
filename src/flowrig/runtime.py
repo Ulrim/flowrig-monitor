@@ -153,7 +153,7 @@ class Runtime:
         self.recorder = Recorder(self.config, storage, self.collector, clock=clock)
         self.alarms = AlarmEngine(storage, clock=clock)
         self._make_pump(pump_timing)
-        self.cloud = CloudSync(self.config, storage, self.status)
+        self.cloud = CloudSync(self.config, storage, self.status, env=env)
         self.network = Network()
         # 모의 모드에서는 개발 PC를 끄거나 시각을 바꾸지 않는다
         self.system = SystemControl(allow_power=self.config.mode != "sim")
@@ -165,7 +165,6 @@ class Runtime:
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._latest: Sample | None = None  # 막 읽은 값(아직 저장하지 않았을 수 있다)
         self._last_payload: dict[str, Any] | None = None
-        self._current_test: Test | None = None
         self._storage_status: dict[str, Any] | None = None  # 주기마다 새로 읽는다
         self._zeroed_at: float | None = None
         self._alarm_codes: set[str] = set()
@@ -292,6 +291,11 @@ class Runtime:
                 log.exception("시각 상태 확인 오류")
             self._clock_stop.wait(CLOCK_REFRESH_S)
 
+    def prepare_stop(self) -> None:
+        """곧 끝난다. 열린 요청을 다 기다린 뒤 stop이 불리기 전에, 펌프부터 끄고 켜기를 막는다."""
+        self.pump.end_soon()
+        self.pump_setup.cancel()
+
     def stop(self) -> None:
         # 무엇보다 먼저 펌프를 끄고 꺼짐을 확인한다(최대 10초). 측정은 그동안 계속된다
         self.pump_setup.cancel()
@@ -366,13 +370,10 @@ class Runtime:
                 log.exception("화면 전달 오류")
 
     def _test_info(self) -> dict[str, Any] | None:
-        test_id = self.recorder.current_test_id
-        if test_id is None:
-            self._current_test = None
+        """진행 중인 시험. 저장 파일은 읽지 않는다: 저장이 막혀도 현재값과 경보는 나가야 한다."""
+        t = self.recorder.current_test
+        if t is None:
             return None
-        if self._current_test is None or self._current_test.id != test_id:
-            self._current_test = self.storage.get_test(test_id)
-        t = self._current_test
         # 경과 시간은 벽시계가 아니라 멈추지 않는 시계로 센다(시계가 맞춰져도 튀지 않는다)
         elapsed = self.recorder.elapsed_s() or 0.0
         return {**test_dict(t), "elapsed_s": round(elapsed, 1)}
@@ -462,6 +463,8 @@ class Runtime:
                     out[f"EXTRA_{label}"] = f"{label} 센서: 값 없음"
         for alarm in (*self.pump_alarms.active(), *self.alarms.active()):
             out.setdefault(alarm.code, alarm.message)
+        if cfg.pump.enabled and cfg.pump.stop_on_temp and not cfg.temperature_keys:
+            out["PUMP_NO_TEMP"] = "수온 센서가 없어 물이 뜨거워져도 펌프가 멈추지 않습니다"
         clock = self.clock_state()
         if clock["ok"] is False or clock["suspect"]:
             out["CLOCK"] = (
@@ -525,7 +528,7 @@ class Runtime:
         requested_at: float | None,
     ) -> Test:
         if not run.with_pump:
-            test = self.recorder.start_test(*what)
+            return self._begin_with_run(what, run)
         else:
             mine = self.pump.turn_on(
                 "test_start",
@@ -538,29 +541,52 @@ class Runtime:
                     raise RequestError(
                         "펌프가 바로 멈춰 시험을 시작하지 않았습니다.", "pump_on_cancelled"
                     )
-                test = self.recorder.start_test(*what)
+                return self._begin_with_run(what, run)
             except BaseException:
                 self.pump.request_off("test_start_failed")
                 raise
-        run.test_id = test.id
-        run.with_pump = run.with_pump or self.pump.confirmed_on
-        self.pump.begin_test(run)
+
+    def _begin_with_run(self, what: tuple[str, str | None, str | None], run: TestRun) -> Test:
+        with self.recorder.changing:  # 시험과 그 펌프 기록이 함께 시작되게(그사이 끝내지 못하게)
+            test = self.recorder.start_test(*what)
+            run.test_id = test.id
+            run.with_pump = run.with_pump or self.pump.confirmed_on
+            self.pump.begin_test(run)
         try:
             self.storage.set_test_pump(test.id, run.as_dict())
             test = self.storage.get_test(test.id)
+            self.recorder.refresh(test)
         except Exception:
             log.exception("시험의 펌프 목표를 저장하지 못했습니다. 잠시 뒤 다시 합니다")
-        self._current_test = test  # 펌프 상태를 알릴 때 저장 파일을 읽느라 기다리지 않게
         return test
 
     def stop_test(self, test_id: int, aborted: bool = False) -> Test:
-        """시험을 끝낸다. 저장이 안 되더라도 펌프는 먼저 끈다."""
-        run = self.pump.test
-        extra = None
-        if self.recorder.current_test_id == test_id:
+        """시험을 끝낸다. 저장이 안 되더라도 펌프는 먼저 끈다.
+
+        누름과 목표 도달이 겹쳐도 끝내기는 한 번에 하나만 한다. 시작한 때부터 저장되거나
+        실패할 때까지 펌프는 켤 수 없다.
+        """
+        if self.recorder.current_test_id != test_id:
+            with self.recorder.changing:
+                if self.recorder.current_test_id != test_id:
+                    return self._close_test(test_id, aborted)
+        self.pump.begin_closing()
+        try:
+            run = self.pump.test
             # 목표에 닿아 이미 끈 시험이라도, 그 뒤에 다시 켜졌을 수 있으므로 꺼짐을 보고 정한다
             if run is None or run.end is None or not self.pump.confirmed_off:
                 self.pump.request_off(run.end if run is not None and run.end else "test_end")
+            with self.recorder.changing:
+                if self.recorder.current_test_id != test_id:
+                    return self.storage.get_test(test_id)  # 기다리는 동안 다른 쪽이 끝냈다
+                return self._close_test(test_id, aborted)
+        finally:
+            self.pump.end_closing()
+
+    def _close_test(self, test_id: int, aborted: bool) -> Test:
+        run = self.pump.test
+        extra = None
+        if self.recorder.current_test_id == test_id:
             self.collector.flush()  # 이미 읽은 값까지 이 시험에 넣는다
             if run is not None:
                 # 방금 보낸 끄기의 확인은 몇 초 걸린다. 그 뒤에 드러난 것은 펌프 쪽이 덧붙인다
@@ -571,7 +597,7 @@ class Runtime:
             extra = None if stored is None else {"pump": stored}
         test = self.recorder.stop_test(test_id, aborted, extra)
         if run is not None and run.test_id == test_id:
-            self.pump.end_test()
+            self.pump.end_test(run)
             try:
                 self.storage.set_test_pump(test_id, run.as_dict())
                 test = self.storage.get_test(test_id)
@@ -581,25 +607,30 @@ class Runtime:
 
     def _finish_target(self, run: TestRun) -> None:
         """목표에 닿은 시험을 마친다(펌프 기록 스레드에서 불린다)."""
-        if self.recorder.current_test_id != run.test_id:
-            self.pump.end_test()
-            return
-        self.stop_test(run.test_id)
+        if not self.recorder.changing.acquire(blocking=False):
+            return  # 화면에서 누른 끝내기가 저장을 기다리는 중이다. 못 하면 잠시 뒤 다시 온다
+        try:
+            if self.recorder.current_test_id != run.test_id:
+                self.pump.end_test(run)
+                return
+            self.stop_test(run.test_id)
+        finally:
+            self.recorder.changing.release()
         note = " (펌프 정지 확인 안 됨)" if run.unconfirmed else ""
         self.pump.note(f"시험 {run.test_id}번: {CAUSE_TEXT[run.end]}로 마침{note}")
         self._push_live()
 
     def resume_test(self, test_id: int) -> Test:
         """중단된 시험을 이어서 기록한다. 펌프는 켜지 않는다(사람이 따로 켜야 한다)."""
-        test = self.recorder.resume_test(test_id)
-        self._current_test = test
-        if self.pump.enabled:
-            self.pump.begin_test(TestRun.from_dict(test.id, test.pump))
+        with self.recorder.changing:
+            test = self.recorder.resume_test(test_id)
+            if self.pump.enabled:
+                self.pump.begin_test(TestRun.from_dict(test.id, test.pump))
         return test
 
     def update_test(self, test_id: int, name: str | None, note: str | None) -> Test:
         test = self.storage.update_test(test_id, name, note)
-        self._current_test = None  # 다음 주기에 새 이름을 다시 읽는다
+        self.recorder.refresh(test)
         return test
 
     def delete_test(self, test_id: int) -> Test:

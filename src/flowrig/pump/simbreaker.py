@@ -21,6 +21,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from flowrig.pump.transport import Still
+
 log = logging.getLogger(__name__)
 
 SIM_IEEE = "0x00124b0000000001"
@@ -88,6 +90,7 @@ class Faults:
     no_power: bool = False  # 전력을 알리지 않는다
     memory_stuck: str | None = None  # 전원 복귀 동작을 바꿔도 이 값으로 남는다
     silent_toggle: bool = False  # 손으로 바꾼 것을 스스로 알리지 않는다
+    off_keeps_timer: bool = False  # 끄기를 받아도 걸려 있던 타이머를 지우지 않는다
 
 
 @dataclass
@@ -380,7 +383,8 @@ class FakeZigbee:
             self._device_message({"state": state})  # 확인하지 않고 됐다고 알린다
         if f.ignore_commands:
             return
-        self.breaker.timer += 1  # 켜기·끄기는 걸려 있던 타이머를 지운다
+        if state == "ON" or not f.off_keeps_timer:
+            self.breaker.timer += 1  # 켜기·끄기는 걸려 있던 타이머를 지운다
         if self.set_relay(state == "ON") and not f.no_get_answer:
             self._report_state()
 
@@ -529,14 +533,18 @@ class LocalTransport:
     def alive(self) -> bool:
         return self._up
 
-    def publish(self, topic: str, payload: str, qos: int = 0) -> bool:
+    def publish(self, topic: str, payload: str, qos: int = 0, still: Still | None = None) -> bool:
         if not self._up:
             return False
-        self.fake.handle(topic, payload)
+        if still is None or still():
+            self.fake.handle(topic, payload)
         return True
 
-    def close(self, last: tuple[str, str] | None = None) -> None:
-        if last is not None:
-            self.publish(*last, qos=1)
+    def send_once(self, topic: str, payload: str) -> bool:
+        return self.publish(topic, payload, 1)
+
+    def close(self, last: tuple[str, str] | None = None) -> bool:
+        ok = last is None or self.publish(*last, qos=1)
         self._up = False
         self.fake.stop()
+        return ok

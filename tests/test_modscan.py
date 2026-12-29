@@ -27,12 +27,12 @@ class SharedNumber(FakeModules):
         while True:
             try:
                 frame = os.read(self.master_fd, 8)
-            except OSError:
+                if len(frame) == 8 and frame[0] == self.clash:
+                    os.write(self.master_fd, b"\x01\x04\xfe\x02\x79\xff\x12\x80\x33")
+                elif len(frame) == 8 and frame[0] in self.values:
+                    self.reply(frame)
+            except OSError:  # 찾는 도중에 시험이 끝나 통신선을 닫았다(대답하기 직전일 수도 있다)
                 return
-            if len(frame) == 8 and frame[0] == self.clash:
-                os.write(self.master_fd, b"\x01\x04\xfe\x02\x79\xff\x12\x80\x33")
-            elif len(frame) == 8 and frame[0] in self.values:
-                self.reply(frame)
 
     def reply(self, frame):
         from tests.test_modbus_ai import crc16

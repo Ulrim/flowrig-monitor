@@ -426,3 +426,22 @@ def test_sensor_settings_wait_until_the_pump_is_off(screen):
     screen.post("/api/pump/off")
     assert until(lambda: pump(screen)["state"] == "off")
     assert screen.put("/api/config", json=body).status_code == 200
+
+
+def without_temperature(client):
+    savable(client)
+    assert until(lambda: not client.rt.pump.enabled or client.rt.pump.confirmed_off, 8)
+    for key in ("TT1", "TT2"):
+        assert client.post("/api/modules/remove", json={"key": key}).status_code == 200
+    return {w["code"] for w in client.get("/api/tests/precheck").json()["warnings"]}
+
+
+def test_missing_temperature_stop_is_said_before_a_test(screen):
+    """수온 센서를 모두 빼면 수온으로 멈출 수 없다. 말없이 넘어가지 않는다."""
+    before = screen.get("/api/tests/precheck").json()["warnings"]
+    assert "PUMP_NO_TEMP" not in {w["code"] for w in before}
+    assert "PUMP_NO_TEMP" in without_temperature(screen)
+
+
+def test_missing_temperature_is_no_warning_without_a_pump(plain):
+    assert "PUMP_NO_TEMP" not in without_temperature(plain)
