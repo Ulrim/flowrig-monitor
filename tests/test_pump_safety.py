@@ -731,10 +731,9 @@ def test_nothing_switches_on_once_the_program_is_ending(pumped):
         with pytest.raises(PumpError) as err:
             rt.pump.turn_on()
         assert err.value.code == "pump_hold" and "끝내는 중" in str(err.value)
-        rt.pump_setup.start_check()
-        time.sleep(0.5)
-        rt.pump_setup.cancel()
-        rt.pump_setup.join(5)
+        with pytest.raises(PumpError) as err:
+            rt.pump_setup.start_check()
+        assert err.value.code == "pump_hold" and not rt.pump_setup.running
         rt.sim_breaker.toggle(True)  # 손으로 켜도 끈다: 곧 지켜볼 것이 없다
         assert until(lambda: not rt.sim_breaker.breaker.relay, 1)
         assert states(rt).count("ON") == 1

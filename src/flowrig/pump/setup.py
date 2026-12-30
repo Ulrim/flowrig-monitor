@@ -27,11 +27,11 @@ LINK_WAIT_S = 30.0
 SETTLE_S = 2.0  # 하나가 들어온 뒤 다른 장치가 더 들어오는지 보는 시간
 INTERVIEW_WAIT_S = 60.0
 ANSWER_WAIT_S = 120.0  # '펌프가 돌았나요?'에 답하지 않으면 끈다
-READY_WAIT_S = 60.0
+READY_WAIT_S = 60.0  # 여기에 '다시 켤 때까지의 시간'을 더한 만큼 기다린다
 WATCH_S = 30.0  # 타이머 확인: 꺼진 채로 있는지 지켜보는 시간
 # 잠시 기다리면 저절로 풀리는 '켤 수 없는 까닭'
 _PASSING = frozenset(
-    {"min_off", "checking", "not_off", "options", "no_answer", "link", "hold", "timer_wait"}
+    {"min_off", "checking", "not_off", "options", "no_answer", "link", "timer_wait"}
 )
 
 
@@ -69,6 +69,7 @@ class PumpSetup:
         self.pair_state: dict[str, Any] = {"state": "idle", "message": None}
         self.check_state: dict[str, Any] = {"state": "idle", "message": None}
         self.timer_state: dict[str, Any] = {"state": "idle", "message": None}
+        controller.cancel_check = self.cancel
 
     # --- 화면 --------------------------------------------------------------------
 
@@ -190,10 +191,16 @@ class PumpSetup:
         pressed_at: float | None = None,
     ) -> None:
         """한 번에 하나만. 펌프의 다른 일(켜기)과도 겹치지 않는다."""
-        if self._in_test():
-            raise PumpError("시험 중에는 할 수 없습니다. 시험을 종료한 뒤 하세요.", "test_running")
         self.pump.begin_operation()
-        self._cancel.clear()
+        try:
+            self._refuse_in_test()
+            self._cancel.clear()
+            # 지운 뒤에 본다: 막은 쪽은 막고 나서 그만두게 하므로, 어느 차례로 겹쳐도 돌지 않는다
+            if (why := self.pump.held) is not None:
+                raise PumpError(why, "pump_hold")
+        except PumpError:
+            self.pump.end_operation()
+            raise
         self._answered.clear()
         self._answer = None
         self._runs_pump = runs_pump
@@ -221,6 +228,10 @@ class PumpSetup:
 
         self._thread = threading.Thread(target=run, name=f"flowrig-pump-{name}", daemon=True)
         self._thread.start()
+
+    def _refuse_in_test(self) -> None:
+        if self._in_test():
+            raise PumpError("시험 중에는 할 수 없습니다. 시험을 종료한 뒤 하세요.", "test_running")
 
     def cancel(self) -> None:
         """하던 일을 그만둔다. 확인하느라 켰거나 켜는 중인 펌프는 여기서 바로 끈다."""
@@ -273,11 +284,11 @@ class PumpSetup:
             raise PumpError(
                 "이미 연결된 차단기가 있습니다. 바꾸려면 먼저 '연결 끊기'를 하세요.", "pump_paired"
             )
-        self._need_sensors()
+        self.need_sensors()
         self.touch()
         self._launch("pair", self.pair_state, self._pair)
 
-    def _need_sensors(self) -> None:
+    def need_sensors(self) -> None:
         """자동 정지가 기대는 센서 없이는 연결하지 않는다(그런 설정은 다시 읽히지 않는다)."""
         cfg = self.pump.cfg
         missing = [cfg.channels[k].name for k in PUMP_SENSOR_KEYS if k in cfg.unused_sensors]
@@ -428,7 +439,6 @@ class PumpSetup:
             options["measurement_poll_interval"] = zigbee.MEASURE_POLL_S
         pump.request("device/options", {"id": ieee, "options": options})
         definition = device.get("definition") or {}
-        self._need_sensors()  # 연결하는 동안 뺐을 수 있다
         self._apply(True, ieee, "펌프 차단기를 연결함")
         pump.save_record(
             ieee=ieee,
@@ -456,7 +466,7 @@ class PumpSetup:
 
     def _wait_ready(self, state: dict[str, Any]) -> None:
         """잠시 뒤면 풀릴 까닭(다시 켤 때까지의 시간 등)은 기다려 준다."""
-        end = time.monotonic() + READY_WAIT_S
+        end = time.monotonic() + READY_WAIT_S + self.pump.cfg.pump.min_off_s
         while blockers := self.pump.blockers(checking=True):
             lasting = [b for b in blockers if b["code"] not in _PASSING]
             if lasting or time.monotonic() > end:
@@ -655,11 +665,10 @@ class PumpSetup:
     def unpair(self, by_hand: bool = False) -> None:
         """차단기 연결을 끊는다. 꺼짐을 확인하지 못하면 '직접 내렸다'고 한 때만 한다."""
         pump = self.pump
-        self._need_pump()
-        if self._in_test():
-            raise PumpError("시험 중에는 할 수 없습니다. 시험을 종료한 뒤 하세요.", "test_running")
         pump.begin_operation()
         try:
+            self._need_pump()
+            self._refuse_in_test()
             pump.refuse_while_timer("unpair")  # 직접 내렸다고 해도 기다린다: 다시 올리면 돌 수 있다
             ieee = pump.cfg.pump.ieee_address
             pump.request_off("unpair")

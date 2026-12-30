@@ -7,6 +7,8 @@ import contextlib
 import logging
 import sqlite3
 import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -64,6 +66,9 @@ DEFAULT_RANGE_S = 600
 MAX_RANGE_S = 24 * 3600
 NAME_MAX, CONDITION_MAX, NOTE_MAX = 80, 200, 2000
 LOCAL_HOSTS = ("127.0.0.1", "::1")
+BEAT_S = 0.1  # 화면 서버가 제때 도는지 재는 간격
+STALL_S = 0.5  # 이보다 늦었으면 멈춰 있었던 것이다. 바쁘기만 해서는 0.2초도 늦지 않았다
+AFTER_STALL_S = 1.0  # 멈춰 있던 동안 쌓인 요청은 풀린 뒤 이 안에 다 읽힌다
 # 코드별 HTTP 상태. 여기 없는 것은 409(지금은 할 수 없음)
 _STATUS_BY_CODE = {
     "unsupported": 501,
@@ -285,6 +290,32 @@ class LiveHub:
             q.put_nowait(payload)
 
 
+class LoopWatch:
+    """화면 서버(이벤트 루프)가 멈췄다 풀린 때를 안다.
+
+    멈춰 있는 동안 온 요청은 풀린 뒤에 한꺼번에 읽히고, 새 연결로 온 것이 더 늦게 읽힌다. 그래서
+    먼저 누른 켜기가 나중에 누른 정지보다 늦게 온 것으로 보일 수 있다. 그 무렵의 켜기는 받지 않는다.
+    """
+
+    def __init__(self) -> None:
+        self._beat: float | None = None
+        self._stalls: deque[tuple[float, float]] = deque(maxlen=20)  # (멈추기 전, 풀린 때)
+
+    async def run(self) -> None:
+        while True:
+            self._beat = time.monotonic()
+            await asyncio.sleep(BEAT_S)
+            if (now := time.monotonic()) - self._beat > BEAT_S + STALL_S:
+                self._stalls.append((self._beat, now))
+
+    def near_stall(self, at: float) -> bool:
+        """at에 받은 요청의 차례를 믿을 수 없는가. 아무 스레드에서나 부른다."""
+        beat = self._beat
+        if beat is not None and time.monotonic() - beat > BEAT_S + STALL_S:
+            return True  # 지금도 멈춰 있다
+        return any(a <= at <= b + AFTER_STALL_S for a, b in list(self._stalls))
+
+
 def _not_ended_text(rt: Runtime, test_id: int) -> str:
     """시험 종료를 저장하지 못했을 때: 시험이 어떻게 되었는지와, 펌프는 어떤 상태인지."""
     pump = ""
@@ -314,6 +345,7 @@ def create_app(
     """앱을 만든다. on_shutdown은 수집을 멈춘 뒤(프로그램이 끝나기 직전) 한 번 불린다."""
     hub = LiveHub()
     rt.add_listener(hub.publish_threadsafe)
+    watch = LoopWatch()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -321,7 +353,9 @@ def create_app(
         if manage_runtime:
             rt.start()
         sd_notify("READY=1")
+        beating = asyncio.create_task(watch.run())
         yield
+        beating.cancel()
         sd_notify("STOPPING=1")
         if manage_runtime:
             await asyncio.to_thread(rt.stop)
@@ -430,6 +464,17 @@ def create_app(
     def _received_at(request: Request) -> float | None:
         return request.scope.get("flowrig_received_at")
 
+    def _pressed_at(request: Request) -> float | None:
+        """펌프를 켤 수 있는 요청을 받은 때. 정지와의 차례를 알 수 없으면 거절한다."""
+        at = _received_at(request)
+        if at is not None and rt.pump.enabled and watch.near_stall(at):
+            raise ApiError(
+                409,
+                "프로그램이 잠깐 멈춰 있어 언제 누른 것인지 알 수 없습니다. 다시 누르세요.",
+                "pump_expired",
+            )
+        return at
+
     def _with_advice(alarm: dict[str, Any]) -> dict[str, Any]:
         return {**alarm, "advice": alarm_advice(alarm["code"], rt.config)}
 
@@ -450,7 +495,8 @@ def create_app(
         queue: asyncio.Queue = asyncio.Queue(maxsize=5)
         hub.queues.add(queue)
         try:
-            await ws.send_json(rt.status())
+            # 펌프의 상태 잠금을 기다릴 수 있다. 여기서 기다리면 「펌프 정지」도 받지 못한다
+            await ws.send_json(await asyncio.to_thread(rt.status))
             while True:
                 await ws.send_json(await queue.get())
         except (WebSocketDisconnect, RuntimeError):
@@ -544,7 +590,7 @@ def create_app(
             pump=body.pump,
             target_duration_s=body.target_duration_s,
             target_volume_l=body.target_volume_l,
-            requested_at=_received_at(request),
+            requested_at=_pressed_at(request) if body.pump else _received_at(request),
         )
         return {**test_dict(test), "warnings": warnings}
 
@@ -722,6 +768,10 @@ def create_app(
     @app.put("/api/config", summary="설정 저장 (검증 실패 시 사유 반환)", tags=["설정"])
     def put_config(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         _need_unlock(request)
+        with rt.config_lock:  # 지금 설정과 견주는 것부터 저장까지, 다른 저장이 끼어들지 못하게
+            return _save_config(request, body)
+
+    def _save_config(request: Request, body: dict[str, Any]) -> dict[str, Any]:
         body = dict(body)
         # 잠금 번호는 이 경로로 바꾸지 않는다(/api/system/lock). 저장된 값을 그대로 둔다
         body["security"] = rt.file_config.security.model_dump(mode="json")
@@ -744,9 +794,8 @@ def create_app(
         old = rt.file_config
         if new.pump != old.pump or (old.pump.enabled and pump_guard_changes(old, new)):
             _local_with_pump(request)
-        rt.check_config_change(new)
         try:
-            restart = rt.apply_config(new)
+            restart = rt.change_config(new)
         except OSError as exc:
             raise ApiError(500, f"설정 파일을 저장하지 못했습니다: {exc}", "io") from exc
         return {"restart_required": restart, "config": _config_json()}
@@ -834,15 +883,16 @@ def create_app(
         return _save_sensors(request, lambda c: assign_module(c, body.unit_id))
 
     def _save_sensors(request: Request, change: Callable[[Config], Config]) -> dict[str, Any]:
-        try:
-            new = change(rt.file_config)
-        except ModuleInUseError as exc:
-            raise ApiError(409, f"{exc}.", "module_in_use") from exc
-        except ConfigError as exc:
-            reasons = [line.strip(" -") for line in str(exc).splitlines()[1:]] or [str(exc)]
-            raise ApiError(422, reasons, "invalid") from exc
-        # 저장은 설정 저장과 같은 길로 한다: 잠금, 펌프 보호, 시험 중 제한이 그대로 걸린다
-        return put_config(request, new.model_dump(mode="json", by_alias=True))
+        with rt.config_lock:
+            try:
+                new = change(rt.file_config)
+            except ModuleInUseError as exc:
+                raise ApiError(409, f"{exc}.", "module_in_use") from exc
+            except ConfigError as exc:
+                reasons = [line.strip(" -") for line in str(exc).splitlines()[1:]] or [str(exc)]
+                raise ApiError(422, reasons, "invalid") from exc
+            # 저장은 설정 저장과 같은 길로 한다: 잠금, 펌프 보호, 시험 중 제한이 그대로 걸린다
+            return put_config(request, new.model_dump(mode="json", by_alias=True))
 
     # --- 망 연결(이더넷·와이파이) ------------------------------------------------
 
@@ -1047,7 +1097,7 @@ def create_app(
         new = rt.exporter.load_backup_config(body.name)
         rt.pump.make_safe("설정 되살리기", confirm=body.confirm)
         try:
-            restart = rt.apply_config(new, reason=f"백업에서 설정 되살림: {body.name}")
+            restart = rt.restore_config(new, reason=f"백업에서 설정 되살림: {body.name}")
         except OSError as exc:
             raise ApiError(500, f"설정 파일을 저장하지 못했습니다: {exc}", "io") from exc
         finally:
@@ -1063,7 +1113,7 @@ def create_app(
     @app.post("/api/pump/on", summary="펌프 켜기 (본체 화면만, 확인까지 기다림)", tags=["펌프"])
     def pump_on(request: Request) -> dict[str, Any]:
         _local_only(request, "펌프 조작은")
-        rt.pump.turn_on("user", _received_at(request))
+        rt.pump.turn_on("user", _pressed_at(request))
         return {"ok": True, "pump": rt.pump.status()}
 
     @app.post("/api/pump/off", summary="펌프 정지 (본체 화면만, 기다리지 않음)", tags=["펌프"])
@@ -1128,7 +1178,7 @@ def create_app(
     @app.post("/api/pump/check/start", summary="켜고 끄기 확인 시작", tags=["펌프"])
     def pump_check(request: Request) -> dict[str, Any]:
         _setup_allowed(request)
-        rt.pump_setup.start_check(_received_at(request))
+        rt.pump_setup.start_check(_pressed_at(request))
         return rt.pump_setup.info()
 
     @app.post("/api/pump/check/answer", summary="켜고 끄기 확인의 답", tags=["펌프"])
@@ -1140,7 +1190,7 @@ def create_app(
     @app.post("/api/pump/timer-check/start", summary="차단기 자체 타이머 확인", tags=["펌프"])
     def pump_timer_check(request: Request) -> dict[str, Any]:
         _setup_allowed(request)
-        rt.pump_setup.start_timer_check(_received_at(request))
+        rt.pump_setup.start_timer_check(_pressed_at(request))
         return rt.pump_setup.info()
 
     if rt.sim_breaker is not None:

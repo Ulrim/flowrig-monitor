@@ -5,12 +5,13 @@ API는 이 객체만 상대한다.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from flowrig.config import (
     Config,
     apply_sim_env,
     calibration_changes,
+    install_level_changes,
     pump_guard_changes,
     save_config,
 )
@@ -160,6 +162,9 @@ class Runtime:
         self.lock = SettingsLock(lambda: self.file_config.security.pin_hash, clock=clock)
         self.exporter = Exporter(self)
         self.usb_roots: tuple[Path, ...] = USB_ROOTS
+        # 설정을 읽고 고쳐 저장하는 동안 쥔다. 겹친 두 저장이 서로의 것을 지우지 않게 한다.
+        # 다른 잠금과의 차례는 pump/controller.py 맨 위에 있다
+        self.config_lock = threading.RLock()
         self._lock = threading.Lock()
         self._recent: deque[Sample] = deque(maxlen=RECENT_SAMPLES)
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
@@ -621,12 +626,27 @@ class Runtime:
         self._push_live()
 
     def resume_test(self, test_id: int) -> Test:
-        """중단된 시험을 이어서 기록한다. 펌프는 켜지 않는다(사람이 따로 켜야 한다)."""
-        with self.recorder.changing:
+        """중단된 시험을 이어서 기록한다. 펌프는 켜지 않는다(사람이 따로 켜야 한다).
+
+        펌프의 다른 일(켜고 끄기 확인 등)과 겹치지 않는다: 확인하느라 돈 시간이 시험에 들어간다.
+        """
+        with self._operation(), self.recorder.changing:
             test = self.recorder.resume_test(test_id)
             if self.pump.enabled:
                 self.pump.begin_test(TestRun.from_dict(test.id, test.pump))
         return test
+
+    @contextlib.contextmanager
+    def _operation(self) -> Iterator[None]:
+        """이 일을 하는 동안 펌프를 켜지 못한다. 펌프를 연결하지 않았으면 아무 일도 하지 않는다."""
+        if not self.pump.enabled:
+            yield
+            return
+        self.pump.begin_operation()
+        try:
+            yield
+        finally:
+            self.pump.end_operation()
 
     def update_test(self, test_id: int, name: str | None, note: str | None) -> Test:
         test = self.storage.update_test(test_id, name, note)
@@ -680,30 +700,52 @@ class Runtime:
     def apply_config(self, new_file_config: Config, reason: str = "설정 저장") -> bool:
         """설정을 파일에 저장하고 실행 중인 부품에 반영한다.
 
-        다시 시작해야 적용되는 항목이 바뀌었으면 True를 돌려준다.
+        다시 시작해야 적용되는 항목이 바뀌었으면 True를 돌려준다. new_file_config를 지금 설정
+        (file_config)을 고쳐 만들었으면, 읽을 때부터 config_lock을 쥐고 불러야 한다.
         """
-        old = self.file_config
-        restart = any(getattr(old, f) != getattr(new_file_config, f) for f in RESTART_FIELDS)
-        effective = apply_sim_env(new_file_config, self._env)
-        if self.config_path is not None:
-            save_config(new_file_config, self.config_path)
-        self.file_config = new_file_config
-        fresh = effective.model_copy(deep=True)
-        for field in Config.model_fields:
-            if field not in RESTART_FIELDS:
-                setattr(self.config, field, getattr(fresh, field))
-        self.storage.add_event("config", reason)
-        for text in pump_limit_changes(old, new_file_config):
-            self.storage.add_event("pump", text)
-        self._follow_pump()
-        self.cloud.poke()
-        return restart
+        with self.config_lock:
+            old = self.file_config
+            restart = any(getattr(old, f) != getattr(new_file_config, f) for f in RESTART_FIELDS)
+            effective = apply_sim_env(new_file_config, self._env)
+            if self.config_path is not None:
+                save_config(new_file_config, self.config_path)
+            self.file_config = new_file_config
+            fresh = effective.model_copy(deep=True)
+            for field in Config.model_fields:
+                if field not in RESTART_FIELDS:
+                    setattr(self.config, field, getattr(fresh, field))
+            self.storage.add_event("config", reason)
+            for text in pump_limit_changes(old, new_file_config):
+                self.storage.add_event("pump", text)
+            self._follow_pump()
+            self.cloud.poke()
+            return restart
+
+    def change_config(self, new_file_config: Config) -> bool:
+        """화면에서 고친 설정: 바꿔도 되는지 보는 것부터 반영까지 한 번에 한다."""
+        with self.config_lock:
+            self.check_config_change(new_file_config)
+            sensors = pump_guard_changes(self.file_config, new_file_config, skip=("alarms", "pump"))
+            if not sensors:  # 경보·정지 기준은 펌프가 돌거나 켜지는 중에도 바꾼다
+                return self.apply_config(new_file_config)
+            with self._pump_stays_off("센서 설정을 바꿀"):
+                return self.apply_config(new_file_config)
+
+    def restore_config(self, backup: Config, reason: str) -> bool:
+        """백업의 설정을 되살린다. 백업을 읽은 뒤에 차단기 연결이나 잠금이 바뀌었으면 거절한다."""
+        with self.config_lock:
+            if install_level_changes(self.file_config, backup):
+                raise RequestError("그사이 다른 설정이 바뀌었습니다. 다시 하세요.", "changed")
+            return self.apply_config(backup, reason=reason)
 
     def _apply_pump(self, enabled: bool, ieee: str, reason: str) -> None:
         """차단기를 연결했거나(enabled) 연결을 끊었다. 설정 파일에 적고 바로 쓴다."""
-        new = self.file_config.model_copy(deep=True)
-        new.pump.enabled, new.pump.ieee_address = enabled, ieee
-        self.apply_config(new, reason=reason)
+        with self.config_lock:
+            if enabled:
+                self.pump_setup.need_sensors()  # 연결하는 동안 뺐을 수 있다
+            new = self.file_config.model_copy(deep=True)
+            new.pump.enabled, new.pump.ieee_address = enabled, ieee
+            self.apply_config(new, reason=reason)
         self.pump.reopen()
         self._push_live()
 
@@ -714,6 +756,14 @@ class Runtime:
                 f"펌프가 켜져 있는 동안에는 {what} 수 없습니다. 펌프를 끄고 멈춘 뒤 하세요.",
                 code="pump_running",
             )
+
+    @contextlib.contextmanager
+    def _pump_stays_off(self, what: str) -> Iterator[None]:
+        """센서 값의 뜻을 바꾸는 동안: 펌프가 돌고 있으면 거절하고, 끝날 때까지 켜지 못하게 한다."""
+        self._refuse_while_pump_runs(what)
+        with self._operation():
+            self._refuse_while_pump_runs(what)  # 보고 나서 막기까지 사이에 켰을 수 있다
+            yield
 
     def check_config_change(self, new_file_config: Config) -> None:
         """시험 중에는 채널 범위·보정·영점을 바꾸지 못한다(측정값이 도중에 달라진다).
@@ -746,9 +796,10 @@ class Runtime:
 
     def set_pin_hash(self, pin_hash: str) -> None:
         """설정 잠금 번호(암호화된 값)를 저장한다. 빈 문자열이면 잠금을 끈다."""
-        new = self.file_config.model_copy(deep=True)
-        new.security.pin_hash = pin_hash
-        self.apply_config(new, reason="설정 잠금 켬" if pin_hash else "설정 잠금 끔")
+        with self.config_lock:
+            new = self.file_config.model_copy(deep=True)
+            new.security.pin_hash = pin_hash
+            self.apply_config(new, reason="설정 잠금 켬" if pin_hash else "설정 잠금 끔")
         self.lock.lock_now()
 
     # --- 시각·밝기·장치 정보 -------------------------------------------------------
@@ -916,7 +967,10 @@ class Runtime:
         맞춘 직후이거나, 차단기가 켜져 있다고 알려 오는 동안에는 force로도 안 된다.
         """
         self._refuse_during_test("영점을 맞출")
-        self._refuse_while_pump_runs("영점을 맞출")
+        with self.config_lock, self._pump_stays_off("영점을 맞출"):
+            return self._zero(force)
+
+    def _zero(self, force: bool) -> dict[str, Any]:
         if any(k in self.config.unused_sensors for k in PRESSURE_KEYS):
             raise RequestError(
                 "전단 압력과 후단 압력 센서를 모두 추가해야 영점을 맞출 수 있습니다.",
@@ -1031,7 +1085,12 @@ class Runtime:
     ) -> dict[str, Any]:
         """전류 2점 보정값을 계산해 저장한다."""
         self._refuse_during_test("전류를 보정할")
-        self._refuse_while_pump_runs("전류를 보정할")
+        with self.config_lock, self._pump_stays_off("전류를 보정할"):
+            return self._calibrate(channel, measured_at_4, measured_at_20)
+
+    def _calibrate(
+        self, channel: str, measured_at_4: float, measured_at_20: float
+    ) -> dict[str, Any]:
         try:
             gain, offset = two_point_calibration(measured_at_4, measured_at_20)
         except ValueError as exc:

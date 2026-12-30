@@ -11,14 +11,17 @@
 잠금의 차례(여기 한 곳에만 적는다). 앞의 것을 쥔 채 뒤의 것을 얻을 수 있고, 거꾸로는 안 된다.
   1. Recorder.changing    시험의 시작·이어서 하기·끝내기를 한 번에 하나만
   2. PumpController._op   켜기·연결하기·확인을 한 번에 하나만(얻지 못하면 기다리지 않고 거절한다)
-  3. _timer_io            타이머를 걸었다는 표시를 적고 지우는 동안
-  4. Recorder의 나머지 잠금과 저장 파일(Storage)의 잠금
-  5. PumpController._lock 상태 잠금
-시험을 시작할 때는 _op를 쥔 채 changing을 얻는다. 시험을 끝내는 쪽은 _op를 쓰지 않으므로 엇갈리지
-않는다. 상태 잠금을 쥔 동안에는 계산과 '보낼 줄에 넣기'만 한다: 저장 파일·소켓·다른 스레드를
-기다리지 않고, 다른 잠금도 얻지 않는다. 그래서 끄기는 켜짐을 기다리는 요청, 느린 저장, 막힌
-통신에 막히지 않는다. 통신 스레드는 콜백 안에서 상태 잠금을 기다릴 수 있지만, 상태 잠금을 쥔
-쪽이 통신 스레드를 기다리는 일은 없다.
+  3. Runtime.config_lock  설정을 읽고 고쳐 저장하는 일을 한 번에 하나만
+  4. _timer_io            타이머를 걸었다는 표시를 적고 지우는 동안
+  5. Recorder의 나머지 잠금과 저장 파일(Storage)의 잠금
+  6. PumpController._lock 상태 잠금
+시험을 시작하거나 이어서 할 때는 _op를 쥔 채 changing을 얻는다. 시험을 끝내는 쪽은 _op를 쓰지
+않으므로 엇갈리지 않는다. 센서 설정을 바꿀 때는 config_lock을 쥔 채 _op를 얻는다. _op는 얻지 못하면
+기다리지 않고 거절하므로 이것도 엇갈리지 않는다.
+상태 잠금을 쥔 동안에는 계산과 '보낼 줄에 넣기'만 한다: 저장 파일·소켓·다른 스레드를 기다리지
+않고, 다른 잠금도 얻지 않는다. 그래서 끄기는 켜짐을 기다리는 요청, 느린 저장, 막힌 통신에 막히지
+않는다. 통신 스레드는 콜백 안에서 상태 잠금을 기다릴 수 있지만, 상태 잠금을 쥔 쪽이 통신 스레드를
+기다리는 일은 없다.
 
 잠금이 풀리지 않을 때(있어서는 안 되는 일이지만, 그때도 펌프는 꺼져야 한다)
 - 끄기 요청은 0.5초만 기다리고, 쓰던 연결과 상관없는 새 연결로 끄기를 보낸다.
@@ -44,6 +47,7 @@ from flowrig.alarm import AlarmEngine, Condition
 from flowrig.collector import PumpReading, Sample
 from flowrig.config import PUMP_MAX_SAMPLE_INTERVAL_S, Config
 from flowrig.convert import from_bar
+from flowrig.logs import flush_logs
 from flowrig.pump import zigbee
 from flowrig.pump.core import CAUSE_TEXT, Action, Phase, PumpCore, Stop, Timing
 from flowrig.pump.interlocks import Interlocks, PumpView, Trip, flow_present
@@ -237,6 +241,7 @@ class PumpController:
         self._shown_alarms: dict[str, str] = {}
         self.last_bridge_error: str | None = None
         self.event_listener: Callable[[zigbee.Event], None] | None = None  # 연결하기가 듣는다
+        self.cancel_check: Callable[[], None] = lambda: None  # 돌고 있는 확인을 그만두게 한다
 
     # --- 켜고 끄는 때 -------------------------------------------------------------
 
@@ -390,14 +395,17 @@ class PumpController:
 
         걸었다는 것을 먼저 적어 둔다. 그래서 확인을 그만두거나 프로그램이 죽어도, 타이머가 틀림없이
         끝날 때까지는 저절로 켜진 펌프를 끄고 켜기를 받지 않는다. 적지 못하면 걸지도 않는다.
+        켜기를 받지 않는 동안(장치 끄기, 끝내기 등)에도 걸지 않는다: 곧 지켜볼 것이 없다.
         """
         with self._timer_io:
             with self._lock:
+                if self.held is not None:
+                    return False
                 self.core.guard_timer(self._clock())
             self.hooks.kv_set(KV_TIMER, "1")
             self._timer_saved = True
             with self._lock:
-                if not wanted():
+                if self.held is not None or not wanted():
                     return False
                 self.core.guard_timer(self._clock())  # 적는 데 걸린 시간은 치지 않는다
                 return self._send([Action("timer", raw)])
@@ -621,14 +629,16 @@ class PumpController:
             # 다른 스레드가 잠금을 쥔 채 멈췄다. 쓰던 연결도 막혀 있을 수 있으므로 새 연결로 끈다
             self._owed.append((cause, value, threshold))
             return self._direct_off(cause)
+        error = None
         try:
             self._owed.clear()  # 지금 하는 끄기가 대신한다
             sent = self._send(self.core.request_off(self._clock(), cause, value, threshold))
-        except Exception:
-            log.exception("끄기 처리 오류. 끄기를 바로 보냅니다")
-            sent = self._raw_off()
+        except Exception as exc:
+            sent, error = self._raw_off(), exc
         finally:
             self._lock.release()
+        if error is not None:
+            log.error("끄기 처리 오류. 끄기를 바로 보냈습니다", exc_info=error)
         self._changed()
         self._wake.set()
         return sent and self.core.link_ok
@@ -701,6 +711,7 @@ class PumpController:
             "펌프 상태 잠금이 %g초 넘게 풀리지 않습니다. 끄기를 보내고 프로그램을 다시 시작합니다",
             self.timing.lock_dead_s,
         )
+        flush_logs()
 
     def wait_off(self, timeout: float) -> bool:
         end = time.monotonic() + timeout
@@ -808,6 +819,11 @@ class PumpController:
 
     # --- 켜기를 받지 않는 동안 ---------------------------------------------------------
 
+    @property
+    def held(self) -> str | None:
+        """켜기를 받지 않는 까닭(장치 끄기, 끝내기 등)."""
+        return ENDING if self._ending else self.core.hold
+
     def set_hold(self, reason: str, seconds: float | None) -> None:
         with self._lock:
             forever = self._ending or seconds is None
@@ -818,14 +834,19 @@ class PumpController:
         with self._lock:
             self.core.hold, self._hold_until = ENDING if self._ending else None, None
 
-    def refuse_while_timer(self, cause: str) -> None:
+    def refuse_while_timer(self, cause: str, hold: tuple[str, float] | None = None) -> None:
         """타이머 확인에서 건 타이머가 남아 있으면 끄기만 하고 거절한다.
+
+        hold(까닭, 초)를 주면 남은 것이 없을 때 그 자리에서 켜기를 막는다. 그래서 보고 나서 막기까지
+        사이에 새 타이머가 걸리지 않는다.
 
         그 타이머가 끝나며 펌프를 켤 수 있다. 이 프로그램이 지켜보지 않게 되는 일(연결 끊기, 장치
         끄기)은 확실히 끝난 뒤에만 한다. 길어도 timer_hold_s다.
         """
         with self._lock:
             left = self.core.timer_left(self._clock())
+            if left <= 0 and hold is not None:
+                self.set_hold(*hold)
         if left > 0:
             self.request_off(cause)
             raise PumpError(
@@ -835,17 +856,17 @@ class PumpController:
             )
 
     def make_safe(self, what: str, confirm: bool, hold_s: float = 120.0) -> None:
-        """장치를 다시 시작하거나 끄기 전에: 켜기를 막고, 끄고, 꺼짐을 확인한다.
+        """장치를 다시 시작하거나 끄기 전에: 켜기를 막고, 하던 확인을 그만두고, 끄고, 확인한다.
+
+        이미 꺼져 있어도 끄기를 부탁한다: 그 전에 누른 켜기가 막은 것이 풀린 뒤에 켜지 않게.
 
         확인하지 못하면 PumpError(pump_not_confirmed). 그 안내를 받은 뒤 confirm으로 다시
         부른 경우에만 확인 없이 넘어간다. 걸어 둔 타이머가 남아 있으면 confirm이라도 거절한다.
         """
         if not self.enabled or not self.is_open:
             return
-        self.refuse_while_timer("system")
-        self.set_hold(f"{what} 중입니다.", hold_s)
-        if self.confirmed_off:
-            return
+        self.refuse_while_timer("system", hold=(f"{what} 중입니다.", hold_s))
+        self.cancel_check()
         self.request_off("system")
         if self.wait_off(self.timing.stop_wait_s):
             return
@@ -873,8 +894,8 @@ class PumpController:
         if self._clock() - self._heartbeat > self.timing.heartbeat_s:
             phase = self.core.phase
             if phase is not Phase.OFF:
-                log.error("펌프 감시가 멈춰 있어 바로 끕니다")
-                self.request_off("supervisor")
+                self.request_off("supervisor")  # 로그보다 먼저 끈다
+                log.error("펌프 감시가 멈춰 있어 끄기를 보냈습니다")
 
     def reading(self) -> PumpReading | None:
         """측정값에 함께 적을 펌프 상태. 펌프를 쓰지 않으면 None."""
@@ -917,10 +938,10 @@ class PumpController:
             try:
                 self.round()
             except Exception:
-                # 감시를 못 했다고 넘어가지 않는다. 못 하면 끈다
-                log.exception("펌프 감시 오류")
+                # 감시를 못 했다고 넘어가지 않는다. 못 하면 끈다(로그보다 먼저)
                 if not self.confirmed_off:
                     self.request_off("evaluate_error")
+                log.exception("펌프 감시 오류")
             self._heartbeat = self._clock()
 
     def round(self) -> None:

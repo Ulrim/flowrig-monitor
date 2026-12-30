@@ -27,6 +27,7 @@ from flowrig.config import (
     load_config,
 )
 from flowrig.convert import ChannelState
+from flowrig.logs import flush_logs, setup_logging
 from flowrig.network import lan_addresses
 from flowrig.pump_off import OffLoop, uses_mqtt
 from flowrig.runtime import Runtime
@@ -36,6 +37,9 @@ log = logging.getLogger("flowrig")
 
 SUMMARY_EVERY_S = 60.0
 STORAGE_RETRY_S = 15.0  # 저장 파일을 열지 못했을 때 다시 열어 보는 간격
+# 끝낼 때 열린 요청을 기다리는 시간. 받다 만 다른 기기 하나 때문에 끝내지도, 다시 시작하지도 못하면
+# 안 된다. 그때 받고 있던 CSV는 끊길 수 있다
+GRACE_S = 10
 EXIT_STORAGE = 2  # 저장 파일을 열지 못함
 EXIT_RECOVERED = 3  # 저장 파일이 다시 열려서, 정상 실행으로 넘어가려고 끝냄(서비스가 다시 띄운다)
 _STATE_TEXT = {
@@ -134,7 +138,9 @@ def serve_storage_error(config, detail: str, duration: float | None) -> int:
             host=config.server.host,
             port=config.server.port,
             log_level="warning",
+            log_config=None,  # uvicorn의 로그도 우리 쪽으로 받는다(따로 쓰면 막힐 수 있다)
             access_log=False,
+            timeout_graceful_shutdown=GRACE_S,
         )
     )
     pump_off = None
@@ -179,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"flowrig {__version__}")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    setup_logging()
 
     try:
         path = find_config_path(args.config)
@@ -245,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             log.exception("종료 기록을 남기지 못했습니다")
         storage.close()
+        flush_logs()  # 신호로 끝날 때는 이 뒤로 기회가 없다
 
     app = create_app(rt, on_shutdown=cleanup)
     restart_requested = threading.Event()
@@ -261,7 +268,9 @@ def main(argv: list[str] | None = None) -> int:
             host=config.server.host,
             port=config.server.port,
             log_level="warning",
+            log_config=None,  # uvicorn의 로그도 우리 쪽으로 받는다(따로 쓰면 막힐 수 있다)
             access_log=False,
+            timeout_graceful_shutdown=GRACE_S,
         )
     )
     server.on_exit = rt.prepare_stop
@@ -280,5 +289,6 @@ def main(argv: list[str] | None = None) -> int:
     if restart_requested.is_set():
         # 화면에서 '지금 다시 시작'을 눌렀다. 같은 인자로 새로 실행한다
         log.info("프로그램을 다시 시작합니다")
+        flush_logs()
         os.execv(sys.executable, [sys.executable, "-m", "flowrig", *sys.argv[1:]])
     return 0

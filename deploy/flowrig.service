@@ -23,7 +23,9 @@ ExecStart=/opt/flowrig/.venv/bin/python -m flowrig
 # 어떻게 끝났든(정상 종료, 오류, 강제 종료) 펌프 끄기를 한 번 더 보낸다. 펌프를 설정하지 않았으면
 # 바로 끝나고, 길어도 8초쯤이다. 앞의 '-'는 실패해도 서비스 상태에 영향이 없다는 뜻이다
 ExecStopPost=-/opt/flowrig/.venv/bin/python -m flowrig.pump_off
-# 멈출 때: 펌프가 꺼졌는지 확인(최대 10초) + 하던 내보내기 마무리(최대 30초)
+# 멈출 때: 열린 요청(최대 10초) + 펌프가 꺼졌는지 확인(최대 10초) + 하던 내보내기 마무리(최대 30초).
+# 저장 파일이 끝내 풀리지 않으면 더 걸려 이 시간에 강제로 끝난다. 끄기는 멈추기 시작할 때 이미 보냈고,
+# 끝난 뒤 ExecStopPost가 한 번 더 보낸다
 TimeoutStopSec=60
 Restart=always
 RestartSec=3
