@@ -8,6 +8,9 @@
   const testMode = () => (state.live && state.live.test ? "running" : state.lastDone ? "summary" : "idle");
 
   // 눌러서 화면 키보드로 고치는 글자 칸
+  // 메모에 쓸 수 있는 길이. 프로그램이 덧붙인 기록 때문에 이미 길어도 더 쓸 수 있게 한다 (서버의 한도는 2000자)
+  FR.memoMax = (memo) => Math.min(2000, Math.max(200, (memo || "").length + 200));
+
   FR.textField = function textField(label, getValue, setValue, opt = {}) {
     const btn = h("button", { class: "field" });
     const show = () => {
@@ -16,7 +19,7 @@
       btn.classList.toggle("empty", !v);
     };
     btn.addEventListener("click", async () => {
-      const out = await Keyboard.textInput({ label, value: getValue() || "", maxLength: opt.maxLength || 60 });
+      const out = await Keyboard.textInput({ label, value: getValue() || "", maxLength: opt.memo ? FR.memoMax(getValue()) : opt.maxLength || 60 });
       if (out !== null) { await setValue(out); show(); }
     });
     show();
@@ -198,7 +201,7 @@
       const memo = [h("div", { class: "k" }, "메모"),
         FR.textField("메모", () => (state.live.test ? state.live.test.note : "") || "", async (v) => {
           try { const r = await api.patch(`/api/tests/${t.id}`, { note: v }); if (state.live.test) state.live.test.note = r.note; } catch (e) { FR.fail(e); }
-        }, { placeholder: "눌러서 메모 입력", maxLength: 200 })];
+        }, { placeholder: "눌러서 메모 입력", memo: true })];
       Object.assign(testView.refs, { minutes, liters, notice, far, spare: [...when, ...memo] });
       page.replaceChildren(
         h("div", { class: "testform panel" },

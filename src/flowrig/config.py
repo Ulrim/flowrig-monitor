@@ -474,8 +474,17 @@ def calibration_changes(old: Config, new: Config) -> list[str]:
     return changed
 
 
+def sensor_names(config: Config) -> dict[str, str]:
+    """sensor_texts의 이름표를 화면에서 부르는 이름으로 바꾸는 표."""
+    fixed = {**config.channels, **config.temperature}
+    return {key: f"{key} {s.name}" for key, s in fixed.items()}
+
+
 def sensor_texts(config: Config) -> dict[str, str]:
-    """쓰는 센서마다 측정값을 정하는 설정을 사람이 읽을 글로 적은 것."""
+    """쓰는 센서마다 측정값을 정하는 설정을 사람이 읽을 글로 적은 것.
+
+    정해진 센서는 이름이 아니라 PT1 같은 이름표로 구분한다. 이름만 바꾼 것은 바뀐 것이 아니다.
+    """
     out = {}
     for key in config.channel_keys:
         ch = config.channels[key]
@@ -486,12 +495,12 @@ def sensor_texts(config: Config) -> dict[str, str]:
             text += f" 영점 {ch.zero:g}"
         if ch.low_cut not in (None, FLOW_LOW_CUT_LPM):
             text += f" {ch.low_cut:g} 미만은 0"
-        out[f"{key} {ch.name}"] = text
+        out[key] = text
     for key in config.temperature_keys:
         t = config.temperature[key]
         m = t.module
         text = f"{m.unit_id}번 {m.min:g}~{m.max:g} ℃" if m else t.w1_id
-        out[f"{key} {t.name}"] = f"{text} 보정 {t.offset:g}" if t.offset else text
+        out[key] = f"{text} 보정 {t.offset:g}" if t.offset else text
     for e in config.extra_sensors:
         label = e.label if e.label not in out else f"{e.label} {e.unit_id}번"
         out[label] = f"{e.unit_id}번 {e.min:g}~{e.max:g}"

@@ -12,13 +12,14 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from flowrig.collector import Collector, Sample
-from flowrig.config import Config, sensor_texts
+from flowrig.config import Config, sensor_names, sensor_texts
 from flowrig.storage import ABORTED, DONE, NotFoundError, Storage, StorageError, Test
 
 log = logging.getLogger(__name__)
 
 PURGE_EVERY_S = 24 * 3600.0
 BACKLOG_MAX = 600  # 저장이 안 될 때 들고 있는 주기 수(1초 주기면 10분). 넘치면 오래된 것부터 버린다
+NOTE_MAX = 2000  # 메모의 가장 긴 길이
 KV_TEST_SENSORS = "test_sensors"  # 시험을 시작한 때(이어서 기록하면 그때)의 센서 설정
 CLOCK_JUMP_S = 30.0  # 벽시계가 멈추지 않는 시계와 이만큼 어긋나게 움직이면 '시계가 바뀜'으로 적는다
 
@@ -323,14 +324,17 @@ class Recorder:
         old, new = self._test_sensors(test.id), sensor_texts(self._cfg)
         if old is None or old == new:
             return test
+        names = sensor_names(self._cfg)
         changed = ", ".join(
-            f"{k} {old.get(k, '없음')} → {new.get(k, '없음')}"
+            f"{names.get(k, k)} {old.get(k, '없음')} → {new.get(k, '없음')}"
             for k in {**old, **new}
             if old.get(k) != new.get(k)
         )
         text = f"[이어서 기록] {elapsed:.0f}초부터 센서 설정이 다름: {changed}"
+        room = NOTE_MAX - len(text) - 1  # 길이를 넘으면 화면에서 고쳐 저장할 수 없다
+        note = f"{(test.note or '')[: max(room, 0)]}\n{text}".strip()[:NOTE_MAX]
         try:
-            test = self.storage.update_test(test.id, note=f"{test.note or ''}\n{text}".strip())
+            test = self.storage.update_test(test.id, note=note)
         except Exception:
             log.exception("바뀐 센서 설정을 시험의 메모에 적지 못했습니다")
             return test

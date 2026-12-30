@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -50,6 +50,7 @@ from flowrig.lock import LockError, check_pin_format, hash_pin
 from flowrig.modscan import FULL_LAST, QUICK_LAST
 from flowrig.network import NetworkError, lan_addresses
 from flowrig.pump.controller import HAND_OFF, PumpError
+from flowrig.recorder import NOTE_MAX
 from flowrig.runtime import RequestError, Runtime, test_dict
 from flowrig.security import SecurityMiddleware
 from flowrig.storage import NotFoundError, StorageError, csv_filename, to_iso
@@ -64,7 +65,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_RANGE_S = 600
 # 시험을 지정하지 않은 조회(대기 중 값 포함)는 이 폭까지만 돌려준다
 MAX_RANGE_S = 24 * 3600
-NAME_MAX, CONDITION_MAX, NOTE_MAX = 80, 200, 2000
+NAME_MAX, CONDITION_MAX = 80, 200
+SAVES_MAX = 4  # 함께 기다릴 수 있는 설정 저장. 저장이 느려도 시험 종료가 쓸 작업 스레드를 남긴다
 LOCAL_HOSTS = ("127.0.0.1", "::1")
 BEAT_S = 0.1  # 화면 서버가 제때 도는지 재는 간격
 STALL_S = 0.5  # 이보다 늦었으면 멈춰 있었던 것이다. 바쁘기만 해서는 0.2초도 늦지 않았다
@@ -765,10 +767,23 @@ def create_app(
     def get_config() -> dict[str, Any]:
         return _config_json()
 
+    saves = threading.BoundedSemaphore(SAVES_MAX)
+
+    @contextlib.contextmanager
+    def _one_save() -> Iterator[None]:
+        """지금 설정과 견주는 것부터 저장까지, 다른 저장이 끼어들지 못하게 한다."""
+        if not saves.acquire(blocking=False):
+            raise ApiError(409, "다른 설정을 저장하는 중입니다. 잠시 뒤 다시 하세요.", "busy")
+        try:
+            with rt.config_lock:
+                yield
+        finally:
+            saves.release()
+
     @app.put("/api/config", summary="설정 저장 (검증 실패 시 사유 반환)", tags=["설정"])
     def put_config(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         _need_unlock(request)
-        with rt.config_lock:  # 지금 설정과 견주는 것부터 저장까지, 다른 저장이 끼어들지 못하게
+        with _one_save():
             return _save_config(request, body)
 
     def _save_config(request: Request, body: dict[str, Any]) -> dict[str, Any]:
@@ -805,7 +820,8 @@ def create_app(
         _need_unlock(request)
         if rt.pump.enabled:
             _local_with_pump(request)
-        return rt.zero(force=bool(body and body.force))
+        with _one_save():
+            return rt.zero(force=bool(body and body.force))
 
     @app.get("/api/calibration/measure", summary="보정 전 전류의 최근 5초 평균", tags=["설정"])
     def calibration_measure(channel: str = Query(..., max_length=8)) -> dict[str, Any]:
@@ -818,7 +834,8 @@ def create_app(
         if rt.pump.enabled:
             _local_with_pump(request)
         _check_channel(body.channel, rt.config)
-        return rt.calibrate_current(body.channel, body.measured_at_4, body.measured_at_20)
+        with _one_save():
+            return rt.calibrate_current(body.channel, body.measured_at_4, body.measured_at_20)
 
     @app.get(
         "/api/diagnostics",
@@ -883,7 +900,7 @@ def create_app(
         return _save_sensors(request, lambda c: assign_module(c, body.unit_id))
 
     def _save_sensors(request: Request, change: Callable[[Config], Config]) -> dict[str, Any]:
-        with rt.config_lock:
+        with _one_save():
             try:
                 new = change(rt.file_config)
             except ModuleInUseError as exc:
@@ -892,7 +909,8 @@ def create_app(
                 reasons = [line.strip(" -") for line in str(exc).splitlines()[1:]] or [str(exc)]
                 raise ApiError(422, reasons, "invalid") from exc
             # 저장은 설정 저장과 같은 길로 한다: 잠금, 펌프 보호, 시험 중 제한이 그대로 걸린다
-            return put_config(request, new.model_dump(mode="json", by_alias=True))
+            _need_unlock(request)
+            return _save_config(request, new.model_dump(mode="json", by_alias=True))
 
     # --- 망 연결(이더넷·와이파이) ------------------------------------------------
 

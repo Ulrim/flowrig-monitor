@@ -145,7 +145,7 @@
         h("div", { class: "hbody" }, body),
         h("div", { class: "hfoot" },
           h("button", { class: "btn", onclick: () => edit("name", "시편명 고치기", 80) }, "이름 고치기"),
-          h("button", { class: "btn", onclick: () => edit("note", "메모 고치기", 200) }, "메모 고치기"),
+          h("button", { class: "btn", onclick: () => edit("note", "메모 고치기", FR.memoMax(d.note)) }, "메모 고치기"),
           h("button", { class: "btn", disabled: open, onclick: FR.once(() => deleteTest(d)) }, "지우기"),
           h("span", { class: "grow" }),
           h("button", { class: "btn primary", onclick: FR.once(() => exportTest(d)) }, "내보내기")));

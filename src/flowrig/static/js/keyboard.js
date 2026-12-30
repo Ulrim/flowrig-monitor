@@ -89,6 +89,7 @@
       const show = () => {
         const s = current();
         text.replaceChildren(document.createTextNode(masked ? "●".repeat(s.length) : s), el("span", "caret"));
+        text.scrollTop = text.scrollHeight; // 쓰는 자리는 늘 끝이다
         count.textContent = `${s.length} / ${maxLength}자`;
       };
       const put = (c) => {

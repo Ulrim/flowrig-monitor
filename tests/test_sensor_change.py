@@ -10,6 +10,7 @@ from flowrig import runtime as runtime_module
 from flowrig.config import assign_module, parse_config, remove_sensor, sensor_texts
 from flowrig.drivers.base import DriverError
 from flowrig.modscan import ModuleScanner
+from flowrig.recorder import NOTE_MAX
 from flowrig.runtime import RequestError, Runtime
 from flowrig.storage import Storage
 from tests.test_api import app, local, wait_for  # noqa: F401
@@ -278,6 +279,23 @@ def test_sensor_change_while_interrupted_is_noted_on_resume(rig):
     rig.run(2)
     rig.reboot()
     assert rig.rt.resume_test(1).note == test.note
+
+
+def test_renaming_a_sensor_is_not_a_sensor_change(rig):
+    rig.rt.start_test("필터A", None, "현장 메모")
+    rig.run(2)
+    rig.reboot()
+    rig.change(lambda c: edited(c, PT1={"name": "입구 압력"}))
+    assert rig.rt.resume_test(1).note == "현장 메모"
+
+
+def test_the_resume_note_never_outgrows_what_can_be_saved(rig):
+    rig.rt.start_test("필터A", None, "가" * NOTE_MAX)
+    rig.run(2)
+    rig.reboot()
+    rig.change(lambda c: edited(c, FT1={"max": 40}))
+    note = rig.rt.resume_test(1).note
+    assert len(note) <= NOTE_MAX and note.startswith("가가") and note.endswith("0~40 L/min")
 
 
 def test_resume_without_a_change_leaves_the_note_alone(rig):

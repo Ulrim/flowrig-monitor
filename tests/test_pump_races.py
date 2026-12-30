@@ -22,7 +22,7 @@ import pytest
 
 from flowrig import logs
 from flowrig import runtime as runtime_module
-from flowrig.api import AFTER_STALL_S, LoopWatch
+from flowrig.api import AFTER_STALL_S, SAVES_MAX, LoopWatch
 from flowrig.config import load_config
 from flowrig.pump import setup as pump_setup
 from flowrig.pump.controller import PumpError
@@ -310,6 +310,43 @@ def test_two_saves_at_once_keep_both_changes(savable, slow_save):
     for config in (rt.file_config, load_config(rt.config_path)):
         assert config.security.pin_hash == "가짜"
         assert config.channels["PT1"].cal_offset_mA != 0
+
+
+def test_many_slow_saves_do_not_hold_up_the_end_of_a_test(savable, monkeypatch):
+    """저장이 아주 느린데 저장 요청이 몰려도, 시험 종료가 펌프를 바로 끈다."""
+    rt, real = savable.rt, runtime_module.save_config
+    body = savable.get("/api/config").json()
+    started = savable.post("/api/tests", json={"name": "필터A", "pump": True})
+    assert started.status_code == 201, started.text
+    assert until(lambda: rt.pump.status()["state"] == "on", 8)
+    writing = threading.Event()
+
+    def slow(config, path):
+        writing.set()
+        time.sleep(1)
+        real(config, path)
+
+    monkeypatch.setattr(runtime_module, "save_config", slow)
+    codes = []
+    many = [
+        threading.Thread(
+            target=lambda: codes.append(savable.put("/api/config", json=body).status_code)
+        )
+        for _ in range(45)
+    ]
+    for t in many:
+        t.start()
+    assert writing.wait(10)
+    begin = time.monotonic()
+    ending = threading.Thread(
+        target=savable.post, args=(f"/api/tests/{started.json()['id']}/stop",)
+    )
+    ending.start()
+    assert until(lambda: rt.pump.confirmed_off, 8)
+    took = time.monotonic() - begin
+    for t in (*many, ending):
+        t.join(30)
+    assert took < 3 and codes.count(409) >= 45 - SAVES_MAX - 1 and 200 in codes, (took, codes)
 
 
 def test_a_restore_cannot_undo_an_unpair(savable):
