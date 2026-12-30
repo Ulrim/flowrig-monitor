@@ -169,9 +169,15 @@ def diagnose(
 class ModuleScanner:
     """모듈 찾기를 따로 도는 스레드에서 한 번에 하나만 한다."""
 
-    def __init__(self, ai: AnalogInputDriver, config: Callable[[], Config]) -> None:
+    def __init__(
+        self,
+        ai: AnalogInputDriver,
+        config: Callable[[], Config],
+        busy: Callable[[], bool] = lambda: False,
+    ) -> None:
         self._ai = ai
         self._config = config
+        self._busy = busy  # 시험 중이거나 펌프가 켜져 있는가. 그동안 통신선은 측정이 쓴다
         self._lock = threading.Lock()
         self._running = False
         self._at = 0
@@ -247,6 +253,8 @@ class ModuleScanner:
         by_unit = _expected(cfg)
         modules = []
         for unit in range(1, last + 1):
+            if self._busy():  # 찾는 사이에 시험이나 펌프가 시작됐다
+                self._cancel.set()
             if self._cancel.is_set():
                 break
             with self._lock:
@@ -299,6 +307,10 @@ class ModuleScanner:
             self._idle.clear()
         try:
             seen = [m for m in self.scan(QUICK_LAST) if m["good"] or m["broken"]]
+            if self._cancel.is_set():  # 다 불러 보지 못했으면 다른 모듈이 있는지 모른다
+                raise DriverError(
+                    "모듈을 확인하는 사이에 다른 일이 시작되어 번호를 바꾸지 않았습니다"
+                )
             others = [m["unit_id"] for m in seen if m["unit_id"] != current]
             if others or any(m["broken"] for m in seen):
                 raise DriverError(

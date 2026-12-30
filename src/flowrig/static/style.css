@@ -128,7 +128,7 @@ tbody tr { border-top: 1px solid var(--line); }
 .plot .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
 .pickline { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: rgba(255, 255, 255, .7); pointer-events: none; }
 .readout { position: absolute; left: 50%; top: 2px; transform: translateX(-50%); z-index: 5; min-height: 64px; padding: 0 18px; display: flex; align-items: center; gap: 18px; border-radius: 12px; background: rgba(11, 16, 21, .94); border: 2px solid var(--accent); font-size: 24px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.readout .x, #toast .x { color: var(--muted); font-size: 22px; font-weight: 500; }
+.readout .x, #toast .x { color: var(--muted); font-size: 22px; font-weight: 500; white-space: nowrap; }
 .side { width: 250px; flex: none; display: flex; flex-direction: column; gap: 12px; }
 .small { flex: 1; padding: 8px 16px; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
 .small .name { font-size: 22px; color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; }
@@ -159,6 +159,8 @@ tbody tr { border-top: 1px solid var(--line); }
 .kv .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kv.tight { gap: 2px 14px; }
 .kv .v.wrap { white-space: normal; word-break: keep-all; }
+.kv.memo { min-height: 30px; align-items: start; }
+.kv.memo .v { white-space: pre-line; }
 .sumtable td, .sumtable th { font-size: 22px; padding: 4px 12px; }
 .sumtable tr.none td { color: var(--muted); }
 
@@ -319,7 +321,7 @@ tbody tr { border-top: 1px solid var(--line); }
 /* 화면 키보드 */
 .layer-kb { background: rgba(4, 8, 12, .7); align-items: stretch; }
 .kb { width: 1280px; display: flex; flex-direction: column; justify-content: flex-end; }
-.kb-top { padding: 0 24px 12px; }
+.kb-top { padding: 12px 24px; background: var(--panel); border-top: 1px solid var(--line); }
 .kb-label { font-size: 24px; color: var(--text); font-weight: 600; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: baseline; }
 .kb-count { color: var(--muted); font-weight: 500; font-size: 22px; }
 .kb-sub, .kb-hint { color: var(--muted); font-size: 22px; margin: 4px 0 8px; }

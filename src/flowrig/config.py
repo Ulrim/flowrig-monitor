@@ -26,6 +26,7 @@ PRESSURE_KEYS = ("PT1", "PT2")
 # 화면에서 빼고 다시 추가할 수 있는 정해진 센서(CT1은 channels에 적으면 쓰고 지우면 안 쓴다)
 OPTIONAL_SENSOR_KEYS = (*REQUIRED_CHANNEL_KEYS, *TEMPERATURE_KEYS)
 PUMP_SENSOR_KEYS = ("PT1", "FT1")  # 펌프의 자동 정지가 기대는 센서
+FLOW_LOW_CUT_LPM = 0.05  # 설정에 low_cut이 없을 때: 이 미만의 유량은 0으로 본다
 PRESSURE_UNITS = ("bar", "kgf/cm2", "kPa")
 
 DEFAULT_PATHS = (Path("config/config.yaml"), Path("/etc/flowrig/config.yaml"))
@@ -384,8 +385,18 @@ INSTALL_LEVEL_KEYS = (
     "pump.mqtt",
     "pump.sim",
 )
-# 시험 중에는 바꿀 수 없는 채널 항목(측정값이 시험 도중에 달라진다)
-CHANNEL_CALIBRATION_FIELDS = ("min", "max", "unit", "cal_gain", "cal_offset_mA", "zero", "low_cut")
+# 시험 중에는 바꿀 수 없는 채널·수온 항목(측정값이 시험 도중에 달라진다)
+CHANNEL_CALIBRATION_FIELDS = (
+    "unit_id",
+    "min",
+    "max",
+    "unit",
+    "cal_gain",
+    "cal_offset_mA",
+    "zero",
+    "low_cut",
+)
+TEMPERATURE_SOURCE_FIELDS = ("w1_id", "offset", "module")
 
 
 # 펌프를 쓰는 장치의 측정 주기 상한. 측정이 뜸하면 자동 정지가 그만큼 늦는다
@@ -439,7 +450,7 @@ def keep_install_level(current: Config, incoming: Config) -> Config:
 
 
 def calibration_changes(old: Config, new: Config) -> list[str]:
-    """채널 범위·보정·영점 가운데 달라진 것("PT1.zero" 꼴)."""
+    """측정값이 달라지는 센서 설정(모듈 번호·범위·보정·영점) 가운데 바뀐 것("PT1.zero" 꼴)."""
     changed = []
     for key in sorted(set(old.channels) | set(new.channels)):
         a, b = old.channels.get(key), new.channels.get(key)
@@ -450,14 +461,41 @@ def calibration_changes(old: Config, new: Config) -> list[str]:
             f"{key}.{f}" for f in CHANNEL_CALIBRATION_FIELDS if getattr(a, f) != getattr(b, f)
         ]
     changed += [
-        f"{key}.module"
+        f"{key}.{f}"
         for key in TEMPERATURE_KEYS
-        if old.temperature[key].module != new.temperature[key].module
+        for f in TEMPERATURE_SOURCE_FIELDS
+        if getattr(old.temperature[key], f) != getattr(new.temperature[key], f)
     ]
+    if old.modbus_ai != new.modbus_ai:
+        changed.append("modbus_ai")
     if old.extra_sensors != new.extra_sensors:
         changed.append("직접 입력한 센서")
     changed += sorted(set(old.unused_sensors) ^ set(new.unused_sensors))
     return changed
+
+
+def sensor_texts(config: Config) -> dict[str, str]:
+    """쓰는 센서마다 측정값을 정하는 설정을 사람이 읽을 글로 적은 것."""
+    out = {}
+    for key in config.channel_keys:
+        ch = config.channels[key]
+        text = f"{ch.unit_id}번 {ch.min:g}~{ch.max:g} {ch.unit}"
+        if (ch.cal_gain, ch.cal_offset_mA) != (1, 0):
+            text += f" 보정 {ch.cal_gain:g}/{ch.cal_offset_mA:g}"
+        if ch.zero:
+            text += f" 영점 {ch.zero:g}"
+        if ch.low_cut not in (None, FLOW_LOW_CUT_LPM):
+            text += f" {ch.low_cut:g} 미만은 0"
+        out[f"{key} {ch.name}"] = text
+    for key in config.temperature_keys:
+        t = config.temperature[key]
+        m = t.module
+        text = f"{m.unit_id}번 {m.min:g}~{m.max:g} ℃" if m else t.w1_id
+        out[f"{key} {t.name}"] = f"{text} 보정 {t.offset:g}" if t.offset else text
+    for e in config.extra_sensors:
+        label = e.label if e.label not in out else f"{e.label} {e.unit_id}번"
+        out[label] = f"{e.unit_id}번 {e.min:g}~{e.max:g}"
+    return out
 
 
 _KOREAN_MESSAGES = {

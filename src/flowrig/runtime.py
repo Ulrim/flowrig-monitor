@@ -151,7 +151,7 @@ class Runtime:
         self.tag = version["tag"]  # 출시 판 이름(v1.0.0). 개발 실행이면 None
         self.installed_at = version["installed_at"]
         self.collector = Collector(self.config, self.ai, self.poller, clock=clock)
-        self.modules = ModuleScanner(self.ai, lambda: self.config)
+        self.modules = ModuleScanner(self.ai, lambda: self.config, self._line_busy)
         self.recorder = Recorder(self.config, storage, self.collector, clock=clock)
         self.alarms = AlarmEngine(storage, clock=clock)
         self._make_pump(pump_timing)
@@ -172,6 +172,7 @@ class Runtime:
         self._last_payload: dict[str, Any] | None = None
         self._storage_status: dict[str, Any] | None = None  # 주기마다 새로 읽는다
         self._zeroed_at: float | None = None
+        self._sensors_at: float | None = None  # 센서 설정을 마지막으로 바꾼 때
         self._alarm_codes: set[str] = set()
         self._clock_manual = False
         self._setup_done_at: str | None = None
@@ -714,6 +715,8 @@ class Runtime:
             for field in Config.model_fields:
                 if field not in RESTART_FIELDS:
                     setattr(self.config, field, getattr(fresh, field))
+            if calibration_changes(old, new_file_config):
+                self._sensors_at = self._clock()  # 이 앞에 읽은 값으로는 영점을 맞추지 않는다
             self.storage.add_event("config", reason)
             for text in pump_limit_changes(old, new_file_config):
                 self.storage.add_event("pump", text)
@@ -749,6 +752,13 @@ class Runtime:
         self.pump.reopen()
         self._push_live()
 
+    def _line_busy(self) -> bool:
+        """측정이 통신선을 먼저 써야 하는가: 시험 중이거나, 펌프의 꺼짐이 확인되지 않았다."""
+        pump = self.pump
+        return self.recorder.current_test_id is not None or (
+            pump.enabled and pump.is_open and not pump.confirmed_off
+        )
+
     def _refuse_while_pump_runs(self, what: str) -> None:
         """도는 동안 센서 값의 뜻이 바뀌면 자동 정지가 실제 압력을 못 보게 된다."""
         if self.pump.may_run:
@@ -766,7 +776,7 @@ class Runtime:
             yield
 
     def check_config_change(self, new_file_config: Config) -> None:
-        """시험 중에는 채널 범위·보정·영점을 바꾸지 못한다(측정값이 도중에 달라진다).
+        """시험 중에는 모듈 번호·범위·보정·영점을 바꾸지 못한다(측정값이 도중에 달라진다).
 
         펌프가 도는 동안에는 센서·통신 설정 전부를 바꾸지 못한다. 경보·정지 기준은 바꿀 수
         있고 바로 적용된다.
@@ -787,7 +797,8 @@ class Runtime:
         changed = calibration_changes(self.file_config, new_file_config)
         if changed:
             raise RequestError(
-                "시험 중에는 센서 범위·보정·영점을 바꿀 수 없습니다. 시험을 종료한 뒤 하세요. "
+                "시험 중에는 센서의 번호·범위·보정·영점을 바꿀 수 없습니다. "
+                "시험을 종료한 뒤 하세요. "
                 f"(바꾸려던 항목: {', '.join(changed)})",
                 code="test_running",
             )
@@ -988,12 +999,19 @@ class Runtime:
             raise RequestError(
                 f"방금 영점을 맞췄습니다. {wait}초 뒤 다시 시도하세요.", code="just_zeroed"
             )
+        changed = self._sensors_at
         samples = [
             s
             for s in self._recent_within(ZERO_WINDOW_S)
-            if s.p_in_bar is not None and s.p_out_bar is not None
+            if s.p_in_bar is not None
+            and s.p_out_bar is not None
+            and (changed is None or s.mono > changed)
         ]
         if len(samples) < ZERO_MIN_SAMPLES:
+            if changed is not None and now - changed < ZERO_WINDOW_S:
+                raise RequestError(
+                    "방금 센서 설정을 바꿨습니다. 몇 초 뒤 다시 시도하세요.", code="just_changed"
+                )
             raise RequestError(
                 "최근 10초 동안의 압력 값이 부족합니다. 센서 상태를 확인하세요.",
                 code="no_pressure",
@@ -1065,9 +1083,9 @@ class Runtime:
     def measure_current(self, channel: str) -> dict[str, Any]:
         """최근 5초 동안의 보정 전 전류 평균(전류 보정 화면에서 쓴다)."""
         values = [
-            s.channels[channel].ma_measured
+            r.ma_measured
             for s in self._recent_within(MEASURE_WINDOW_S)
-            if s.channels[channel].ma_measured is not None
+            if (r := s.channels.get(channel)) is not None and r.ma_measured is not None
         ]
         if len(values) < 3:
             raise RequestError(f"{channel} 모듈에서 최근 값을 읽지 못했습니다", code="no_data")

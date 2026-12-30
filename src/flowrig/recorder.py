@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -11,13 +12,14 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from flowrig.collector import Collector, Sample
-from flowrig.config import Config
+from flowrig.config import Config, sensor_texts
 from flowrig.storage import ABORTED, DONE, NotFoundError, Storage, StorageError, Test
 
 log = logging.getLogger(__name__)
 
 PURGE_EVERY_S = 24 * 3600.0
 BACKLOG_MAX = 600  # 저장이 안 될 때 들고 있는 주기 수(1초 주기면 10분). 넘치면 오래된 것부터 버린다
+KV_TEST_SENSORS = "test_sensors"  # 시험을 시작한 때(이어서 기록하면 그때)의 센서 설정
 CLOCK_JUMP_S = 30.0  # 벽시계가 멈추지 않는 시계와 이만큼 어긋나게 움직이면 '시계가 바뀜'으로 적는다
 
 
@@ -69,6 +71,8 @@ class Recorder:
                 self.interrupted.id,
                 self.interrupted.name,
             )
+            if self._test_sensors(self.interrupted.id) is None:
+                self._save_sensors(self.interrupted.id)  # 옛 판에서 시작한 시험: 지금부터라도 본다
         collector.subscribe(self.on_sample)
 
     @property
@@ -222,6 +226,7 @@ class Recorder:
         with self.changing:
             test = self.storage.start_test(name, condition, note)
             self._begin(test, 0.0, 0.0)
+            self._save_sensors(test.id)
         return test
 
     def _begin(self, test: Test, total_l: float, elapsed_s: float) -> None:
@@ -294,6 +299,43 @@ class Recorder:
             test, total_l = self.storage.resume_test(test_id)
             self._begin(test, total_l, elapsed)
             self.interrupted = None
+            return self._note_sensor_changes(test, elapsed)
+
+    def _save_sensors(self, test_id: int) -> None:
+        """이 시험을 지금 어떤 센서 설정으로 재는지 적어 둔다."""
+        try:
+            data = {"test": test_id, "sensors": sensor_texts(self._cfg)}
+            self.storage.kv_set(KV_TEST_SENSORS, json.dumps(data, ensure_ascii=False))
+        except Exception:
+            log.exception("시험의 센서 설정을 적어 두지 못했습니다")
+
+    def _test_sensors(self, test_id: int) -> dict[str, str] | None:
+        """적어 둔 센서 설정. 이 시험의 것이 없으면 None."""
+        try:
+            data = json.loads(self.storage.kv_get(KV_TEST_SENSORS) or "{}")
+            return data["sensors"] if data.get("test") == test_id else None
+        except Exception:
+            log.exception("시험의 센서 설정을 읽지 못했습니다")
+            return None
+
+    def _note_sensor_changes(self, test: Test, elapsed: float) -> Test:
+        """중단된 사이에 센서 설정이 바뀌었으면 메모에 적는다. 앞뒤 값이 다른 까닭이 남는다."""
+        old, new = self._test_sensors(test.id), sensor_texts(self._cfg)
+        if old is None or old == new:
+            return test
+        changed = ", ".join(
+            f"{k} {old.get(k, '없음')} → {new.get(k, '없음')}"
+            for k in {**old, **new}
+            if old.get(k) != new.get(k)
+        )
+        text = f"[이어서 기록] {elapsed:.0f}초부터 센서 설정이 다름: {changed}"
+        try:
+            test = self.storage.update_test(test.id, note=f"{test.note or ''}\n{text}".strip())
+        except Exception:
+            log.exception("바뀐 센서 설정을 시험의 메모에 적지 못했습니다")
+            return test
+        self.refresh(test)
+        self._save_sensors(test.id)
         return test
 
     def delete_test(self, test_id: int) -> Test:

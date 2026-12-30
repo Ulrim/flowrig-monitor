@@ -63,6 +63,12 @@ def test_text_and_touch_targets_are_large_enough_for_the_7_inch_panel():
         assert heights and max(heights) >= 64, (selector, heights)
 
 
+def test_keyboard_label_does_not_lie_over_the_page_text():
+    """글자판의 제목 줄은 바탕이 있어야 뒤 화면의 글과 겹쳐 보이지 않는다."""
+    block = re.search(r"\.kb-top\s*\{([^}]*)\}", STYLE)
+    assert block and "background: var(--panel)" in block.group(1)
+
+
 def test_scripts_parse():
     """문법 오류가 있는 파일 하나가 화면 전체를 멈추게 한다."""
     node = shutil.which("node")

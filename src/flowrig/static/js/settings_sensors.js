@@ -65,12 +65,17 @@
     });
   }
 
-  async function askRange(name, unit, old) {
+  // 4 mA·20 mA일 때의 값을 차례로 묻는다. 20 mA 쪽이 더 크지 않으면 알리고 다시 묻는다. 그만두면 null.
+  const askRange = FR.askRange = async (name, unit, old) => {
     const min = await Keyboard.numberInput({ label: `${name} — 4 mA일 때의 값`, unit, value: old.min });
     if (min === null) return null;
-    const max = await Keyboard.numberInput({ label: `${name} — 20 mA일 때의 값`, unit, value: old.max, sub: `4 mA일 때의 값(${min})보다 커야 합니다` });
-    return max === null ? null : { min, max };
-  }
+    for (;;) {
+      const max = await Keyboard.numberInput({ label: `${name} — 20 mA일 때의 값`, unit, value: old.max, sub: `4 mA일 때의 값(${min})보다 커야 합니다` });
+      if (max === null) return null;
+      if (max > min) return { min, max };
+      await Keyboard.alertDialog({ message: "20 mA일 때의 값이 더 커야 합니다", lines: [`4 mA일 때: ${min} ${unit}`, `20 mA일 때: ${max} ${unit}`], sub: "20 mA일 때의 값을 다시 넣어 주세요." });
+    }
+  };
   async function askName(old) {
     const name = await Keyboard.textInput({ label: "센서 이름", value: old ? old.label : "", maxLength: 20 });
     if (!name) return null;

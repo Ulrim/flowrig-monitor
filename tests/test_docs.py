@@ -500,6 +500,13 @@ def test_checklist_covers_every_pump_item_to_check_on_site():
     assert numbers == list(range(1, len(numbers) + 1))
 
 
+def test_rollback_section_names_every_entry_an_older_version_does_not_know():
+    """옛 판은 모르는 항목이 있으면 뜨지 않는다. 되돌리는 절에 지울 항목이 모두 있어야 한다."""
+    section = OPS[OPS.index("옛 판으로 되돌리면") : OPS.index("## 7. 출시 절차")]
+    for name in ("pump", "unused_sensors", "extra_sensors", "module"):
+        assert f"`{name}" in section, name
+
+
 def test_docs_no_longer_say_the_program_only_reads():
     """펌프를 켜고 끌 수 있으므로 '읽기 전용이며 제어하지 않는다'는 옛 설명이 남아 있지 않다."""
     for name, text in ALL_DOCS.items():

@@ -367,6 +367,23 @@ async function settingsTour(page) {
   await page.waitForFunction(() => /수온 센서 지정/.test(document.querySelector(".spane").innerText));
   await page.settings("설치·점검", "센서");
   await page.waitForFunction((n) => document.querySelectorAll(".sensors .mod").length === n, count0);
+  // 20 mA 쪽이 더 크지 않으면 저장하지 않고 다시 묻는다(넣던 것을 잃지 않는다)
+  await page.locator(".sensors .mod").first().tap();
+  await page.tapText("범위 고치기", ".picker");
+  await page.pad(5);
+  await page.pad(5);
+  check(/20 mA일 때의 값이 더 커야/.test(await page.dialogText()), "거꾸로 된 범위를 다시 묻지 않음");
+  await audit(page, "거꾸로 된 범위");
+  await page.tapText("확인", "#overlay .dialog");
+  await page.locator(".numpad .key", { hasText: "취소" }).tap();
+  // 다른 센서가 쓰는 번호로는 유량계 수온을 고를 수 없다고 바로 알린다
+  const taken = await api("POST", "/api/modules/assign", { unit_id: 4, extra: { name: "수위", unit: "cm", min: 0, max: 100 } });
+  check(!!taken, "직접 입력한 센서를 더하지 못함");
+  await page.settings("설치·점검", "수온 센서 지정");
+  await page.locator(".spane .seg button", { hasText: "유량계" }).tap();
+  check(/수위 센서가 쓰고 있습니다/.test(await page.locator("#toast").innerText()), "쓰는 번호라고 알리지 않음");
+  await page.locator("#toast").tap();
+  await api("POST", "/api/modules/remove", { unit_id: 4 });
   // 타이머가 쌓이지 않는지: 칸을 여러 번 드나든 뒤 통신 점검 요청이 1초에 한 번꼴인지 센다
   for (let i = 0; i < 4; i++) { await page.settings("설치·점검", "통신 점검"); await page.settings("경보 기준", null); }
   await page.settings("설치·점검", "통신 점검");

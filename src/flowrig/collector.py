@@ -17,10 +17,14 @@ from datetime import datetime
 
 from flowrig.config import (
     CHANNEL_KEYS,
+    FLOW_LOW_CUT_LPM,
     TEMPERATURE_KEYS,
+    TEMPERATURE_SOURCE_FIELDS,
     ChannelConfig,
     Config,
-    TemperatureModule,
+    ExtraSensor,
+    TemperatureConfig,
+    calibration_changes,
 )
 from flowrig.convert import (
     NO_RESPONSE,
@@ -38,7 +42,6 @@ log = logging.getLogger(__name__)
 
 READ_BUDGET_RATIO = 0.7  # 한 주기에서 모듈 읽기에 쓰는 시간의 상한
 TEMP_FRESH_S = 5.0  # 이보다 오래된 수온은 빈 값으로 본다
-FLOW_LOW_CUT_LPM = 0.05  # 설정에 low_cut이 없을 때: 이 미만의 유량은 0으로 본다
 # 적산은 주기 사이의 실제 시간으로 쌓는다. 수집이 이보다 오래 멈췄다 돌아오면 그 사이의
 # 유량은 알 수 없으므로 이 시간만큼만 쌓는다(없던 양을 한꺼번에 더하지 않는다)
 TOTAL_MAX_GAP_S = 5.0
@@ -102,6 +105,11 @@ class _TempState:
     value: float | None = None
     read_at: float | None = None  # 마지막으로 읽기에 성공한 시각(monotonic)
     failing: bool = False
+    source: tuple | None = None  # 그 값을 읽은 곳(센서 고유번호, 보정, 모듈)
+
+
+def _source(sensor: TemperatureConfig) -> tuple:
+    return tuple(getattr(sensor, f) for f in TEMPERATURE_SOURCE_FIELDS)
 
 
 class TemperaturePoller:
@@ -136,22 +144,22 @@ class TemperaturePoller:
                 continue
             if state.failing:
                 log.info("수온 센서 %s 정상으로 돌아옴", key)
-            with self._lock:
-                state.value, state.read_at, state.failing = value, self._clock(), False
+            self.put(key, value, sensor)
 
-    def put(self, key: str, value: float) -> None:
-        """다른 곳(변환 모듈)에서 읽은 수온을 최신값으로 둔다."""
+    def put(self, key: str, value: float, sensor: TemperatureConfig) -> None:
+        """읽은 수온을 최신값으로 둔다. sensor는 읽을 때의 설정이다."""
         with self._lock:
             state = self._state[key]
             state.value, state.read_at, state.failing = value, self._clock(), False
+            state.source = _source(sensor)
 
     def latest(self, key: str) -> float | None:
-        """최신 수온. 읽은 적이 없거나 너무 오래되었으면 None."""
+        """최신 수온. 읽은 적이 없거나 너무 오래되었거나, 읽은 뒤 센서를 바꿨으면 None."""
         with self._lock:
             state = self._state[key]
             if state.read_at is None or self._clock() - state.read_at > TEMP_FRESH_S:
                 return None
-            return state.value
+            return state.value if state.source == _source(self._cfg.temperature[key]) else None
 
     def last_ok_age_s(self, key: str) -> float | None:
         """마지막 성공 이후 지난 시간. 한 번도 못 읽었으면 None."""
@@ -197,10 +205,12 @@ class Collector:
     detach: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
+        self._now = self.config  # 이번 주기에 쓰는 설정(주기 도중에 바뀌어도 그대로다)
         # 안 쓰는 채널은 0으로 남는다
         self.stats = {key: ModuleStats() for key in (*CHANNEL_KEYS, *TEMPERATURE_KEYS)}
         self.extra_readings: dict[int, ChannelReading] = {}  # 직접 적은 센서: 모듈 번호 → 마지막 값
-        self._extra_at: dict[int, float] = {}  # 모듈 번호 → 마지막으로 읽은 시각
+        # 모듈 번호 → 마지막으로 읽은 시각과 그때의 설정
+        self._extra_at: dict[int, tuple[float, ExtraSensor]] = {}
         self._extra_next = 0
         self.temp_readings: dict[str, ChannelReading] = {}  # 변환 모듈로 읽은 수온의 마지막 상태
         self._subscribers: list[Callable[[Sample], None]] = []
@@ -241,14 +251,17 @@ class Collector:
         실패하면 이 주기 안에서 한 번만 다시 시도한다. 이미 연속 실패 중인 모듈은
         응답 대기로 주기를 잡아먹지 않도록 한 번만 시도한다.
         """
-        ch = self.config.channels[key]
-        raw = self._read_unit(key, ch.unit_id, self.config.modbus_ai.reads_per_sample, deadline)
+        cfg = self._now
+        ch = cfg.channels[key]
+        raw = self._read_unit(key, ch.unit_id, cfg.modbus_ai.reads_per_sample, deadline)
         if raw is None:
             return NO_RESPONSE
-        return convert_channel(raw, ch, self.config.modbus_ai, self.config.alarms)
+        return convert_channel(raw, ch, cfg.modbus_ai, cfg.alarms)
 
-    def _read_temperature(self, key: str, module: TemperatureModule, deadline: float) -> None:
+    def _read_temperature(self, key: str, deadline: float) -> None:
         """유량계가 전류로 내보내는 수온을 읽는다. 천천히 변하는 값이라 한 번만 읽는다."""
+        cfg = self._now
+        sensor, module = cfg.temperature[key], cfg.temperature_modules[key]
         raw = self._read_unit(key, module.unit_id, 1, deadline)
         if raw is None:
             self.temp_readings[key] = NO_RESPONSE
@@ -256,15 +269,16 @@ class Collector:
         ch = ChannelConfig(
             name=key, unit_id=module.unit_id, min=module.min, max=module.max, unit="C"
         )
-        reading = convert_channel(raw, ch, self.config.modbus_ai, self.config.alarms)
+        reading = convert_channel(raw, ch, cfg.modbus_ai, cfg.alarms)
         self.temp_readings[key] = reading
         # 단선·범위 초과면 넣지 않는다: 잠시 뒤 수온이 빈 값이 되고 무응답 경보가 난다
         if reading.state is ChannelState.OK and reading.value is not None:
-            self.temps.put(key, reading.value + self.config.temperature[key].offset)
+            self.temps.put(key, reading.value + sensor.offset, sensor)
 
     def _read_extras(self, deadline: float) -> None:
         """직접 적은 센서를 돌아가며 읽는다. 대답 없는 것이 있어도 한 주기에 하나만 기다린다."""
-        extras = self.config.extra_sensors
+        cfg = self._now
+        extras = cfg.extra_sensors
         units = {e.unit_id for e in extras}
         for gone in [u for u in self.extra_readings if u not in units]:
             self.extra_readings.pop(gone, None)
@@ -286,17 +300,16 @@ class Collector:
                 max=extra.max,
                 unit=extra.unit,
             )
-            self.extra_readings[extra.unit_id] = convert_channel(
-                raw, ch, self.config.modbus_ai, self.config.alarms
-            )
-            self._extra_at[extra.unit_id] = self.clock()
+            self.extra_readings[extra.unit_id] = convert_channel(raw, ch, cfg.modbus_ai, cfg.alarms)
+            self._extra_at[extra.unit_id] = (self.clock(), extra)
 
     def _extra_values(self) -> dict[str, float | None]:
         """기록할 값. 대답 없는 센서가 있으면 돌아가며 읽으므로, 오래된 값은 빈 값으로 본다."""
         now, out = self.clock(), {}
-        for extra in self.config.extra_sensors:
+        for extra in self._now.extra_sensors:
             reading = self.extra_readings.get(extra.unit_id)
-            fresh = now - self._extra_at.get(extra.unit_id, -TEMP_FRESH_S * 2) <= TEMP_FRESH_S
+            read_at, sensor = self._extra_at.get(extra.unit_id, (now, None))
+            fresh = sensor == extra and now - read_at <= TEMP_FRESH_S
             value = reading.value if reading is not None and fresh else None
             # 이름과 단위가 같은 센서가 또 있으면 모듈 번호를 붙여 가른다
             label = extra.label if extra.label not in out else f"{extra.label} {extra.unit_id}번"
@@ -333,7 +346,7 @@ class Collector:
 
     def run_cycle(self) -> Sample:
         """모듈을 차례로 읽고 Sample을 만든다. 하나가 실패해도 나머지는 계속 읽는다."""
-        cfg = self.config
+        cfg = self._now = self.config.model_copy()
         began = self.clock()
         budget = cfg.sample_interval_s * READ_BUDGET_RATIO
         readings: dict[str, ChannelReading] = {}
@@ -341,8 +354,8 @@ class Collector:
         for i, key in enumerate(keys):
             deadline = began + budget * (i + 1) / len(keys)
             readings[key] = self._read_channel(key, deadline)
-        for key, module in cfg.temperature_modules.items():
-            self._read_temperature(key, module, began + budget)
+        for key in cfg.temperature_modules:
+            self._read_temperature(key, began + budget)
         self._read_extras(began + budget)
 
         def pressure(key: str) -> float | None:
@@ -399,6 +412,10 @@ class Collector:
         )
 
     def _publish(self, sample: Sample) -> None:
+        if calibration_changes(self._now, self.config):
+            # 읽는 도중에 센서 설정이 바뀌었다. 방금 시작한 시험에 옛 센서의 값이 들지 않게 버린다
+            self._last_flow = None
+            return
         if self.watcher is not None:
             try:
                 self.watcher(sample)
