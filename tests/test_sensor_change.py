@@ -1,9 +1,12 @@
 """센서 설정을 바꾼 앞뒤의 값이 섞이지 않는지: 읽는 도중, 영점, 시험 중, 중단된 시험."""
 
+import json
+import threading
 import time
 
 import pytest
 
+from flowrig import runtime as runtime_module
 from flowrig.config import assign_module, parse_config, remove_sensor, sensor_texts
 from flowrig.drivers.base import DriverError
 from flowrig.modscan import ModuleScanner
@@ -203,6 +206,58 @@ def test_sensor_wiring_cannot_change_during_a_test(local):  # noqa: F811
     body = local.get("/api/config").json()
     changes["TT1.w1_id"](body)
     assert local.put("/api/config", json=body).status_code == 200
+
+
+@pytest.mark.parametrize("how", ["save", "calibrate", "restore"])
+def test_a_test_does_not_start_while_a_sensor_change_is_saved(local, monkeypatch, how):  # noqa: F811
+    """시험은 바뀐 설정으로 시작한다. 바꾸는 사이에 시작하면 앞뒤 값이 다르고 까닭도 남지 않는다."""
+    rt, real, writing = local.rt, runtime_module.save_config, threading.Event()
+
+    def slow(config, path):
+        writing.set()
+        time.sleep(0.4)
+        real(config, path)
+
+    monkeypatch.setattr(runtime_module, "save_config", slow)
+    changed = edited(rt.file_config, PT1={"max": 20})
+    work = {
+        "save": lambda: rt.change_config(changed),
+        "calibrate": lambda: rt.calibrate_current("PT1", 4.1, 20.1),
+        "restore": lambda: rt.restore_config(changed, "되살림"),
+    }[how]
+    saving = threading.Thread(target=work)
+    saving.start()
+    assert writing.wait(5)
+    assert local.post("/api/tests", json={"name": "필터A"}).status_code == 201
+    noted = json.loads(rt.storage.kv_get("test_sensors"))["sensors"]
+    saving.join(5)
+    assert noted == sensor_texts(rt.config)
+
+
+@pytest.mark.parametrize("how", ["zero", "calibrate", "restore"])
+def test_a_test_started_just_before_stops_the_sensor_change(local, how):  # noqa: F811
+    """시험 중이 아닌 것을 보고 나서 바꾸기까지 사이에 시험이 시작됐다."""
+    rt, real = local.rt, local.rt.config_lock
+    changed = edited(rt.file_config, PT1={"max": 20})
+
+    class Late:
+        def __enter__(self):
+            if rt.recorder.current_test_id is None:
+                rt.start_test("필터A", None, None)
+            real.acquire()
+
+        def __exit__(self, *_):
+            real.release()
+
+    rt.config_lock = Late()
+    before = sensor_texts(rt.config)
+    with pytest.raises(RequestError) as refused:
+        {
+            "zero": lambda: rt.zero(force=True),
+            "calibrate": lambda: rt.calibrate_current("PT1", 4.1, 20.1),
+            "restore": lambda: rt.restore_config(changed, "되살림"),
+        }[how]()
+    assert refused.value.code == "test_running" and sensor_texts(rt.config) == before
 
 
 # --- 중단된 시험 --------------------------------------------------------------------

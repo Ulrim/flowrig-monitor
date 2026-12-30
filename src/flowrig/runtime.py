@@ -725,8 +725,11 @@ class Runtime:
             return restart
 
     def change_config(self, new_file_config: Config) -> bool:
-        """화면에서 고친 설정: 바꿔도 되는지 보는 것부터 반영까지 한 번에 한다."""
-        with self.config_lock:
+        """화면에서 고친 설정: 바꿔도 되는지 보는 것부터 반영까지 한 번에 한다.
+
+        그동안 시험도 시작하지 못한다: 시험은 시작한 때의 센서 설정으로 끝까지 잰다.
+        """
+        with self.config_lock, self.recorder.changing:
             self.check_config_change(new_file_config)
             sensors = pump_guard_changes(self.file_config, new_file_config, skip=("alarms", "pump"))
             if not sensors:  # 경보·정지 기준은 펌프가 돌거나 켜지는 중에도 바꾼다
@@ -736,7 +739,8 @@ class Runtime:
 
     def restore_config(self, backup: Config, reason: str) -> bool:
         """백업의 설정을 되살린다. 백업을 읽은 뒤에 차단기 연결이나 잠금이 바뀌었으면 거절한다."""
-        with self.config_lock:
+        with self.config_lock, self.recorder.changing:
+            self._refuse_during_test("설정을 되살릴")
             if install_level_changes(self.file_config, backup):
                 raise RequestError("그사이 다른 설정이 바뀌었습니다. 다시 하세요.", "changed")
             return self.apply_config(backup, reason=reason)
@@ -977,9 +981,10 @@ class Runtime:
         있거나, 차압이 큰 경우, 차단기의 상태를 모르는 경우에만 필요하다. 시험 중이거나, 방금
         맞춘 직후이거나, 차단기가 켜져 있다고 알려 오는 동안에는 force로도 안 된다.
         """
-        self._refuse_during_test("영점을 맞출")
-        with self.config_lock, self._pump_stays_off("영점을 맞출"):
-            return self._zero(force)
+        with self.config_lock, self.recorder.changing:
+            self._refuse_during_test("영점을 맞출")
+            with self._pump_stays_off("영점을 맞출"):
+                return self._zero(force)
 
     def _zero(self, force: bool) -> dict[str, Any]:
         if any(k in self.config.unused_sensors for k in PRESSURE_KEYS):
@@ -1102,9 +1107,10 @@ class Runtime:
         self, channel: str, measured_at_4: float, measured_at_20: float
     ) -> dict[str, Any]:
         """전류 2점 보정값을 계산해 저장한다."""
-        self._refuse_during_test("전류를 보정할")
-        with self.config_lock, self._pump_stays_off("전류를 보정할"):
-            return self._calibrate(channel, measured_at_4, measured_at_20)
+        with self.config_lock, self.recorder.changing:
+            self._refuse_during_test("전류를 보정할")
+            with self._pump_stays_off("전류를 보정할"):
+                return self._calibrate(channel, measured_at_4, measured_at_20)
 
     def _calibrate(
         self, channel: str, measured_at_4: float, measured_at_20: float
